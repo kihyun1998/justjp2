@@ -16,8 +16,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the stripe scan and contexts of Annex D. Single-tile, single-tile-part,
   reversible (5/3, RCT), LRCP, default-precinct codestreams decode exactly,
   as J2K or JP2.
-- `decode` refuses what it does not read yet (the irreversible transform,
-  several tiles or tile-parts, other progression orders, precinct sizes,
+- `decode` reads irreversible codestreams: the QCD step sizes, expounded or
+  derived (T.800 E-3 to E-5), are applied to each sub-band with the
+  reconstruction r = 1/2 (E-6) between the block decoder and the inverse
+  9/7 transform, which follows F.3 (lifting constants of Table F.4, scaling,
+  periodic symmetric extension, parity from the tile-component's origin),
+  and the inverse ICT follows G.3. On the 8-bit reference fixtures the
+  output is within 1 of OpenJPEG's at every sample; OpenJPEG scales the
+  9/7 high band by a constant slightly off 2/K, so higher bit depths can
+  differ by more. QCC (per-component quantization) is still refused.
+- A QCD quantization style that T.800 does not pair with the wavelet
+  transform (the 9/7 with style 0, the 5/3 with style 1 or 2, a reserved
+  style) is `Jp2Error::InvalidData`; the 5/3 pairings were
+  `UnsupportedFeature` before.
+- `dwt::dwt97_*` follow T.800 F.3 and F.4 and take the tile-component's
+  origin (`dwt97_forward_1d_at`, `dwt97_inverse_1d_at`, `dwt97_forward_2d_at`,
+  `dwt97_inverse_2d_at`).
+- `mct::ict_forward` and `mct::ict_inverse` work on `f64` instead of `f32`.
+- `quantize::StepSize::to_f64` is replaced by `StepSize::delta`, the T.800
+  step of a sub-band, and `quantize::dequantize_band` now reconstructs
+  real-valued coefficients from `t1::T1::decode_cblk_doubled`'s output;
+  `quantize::nominal_range` and `quantize::derive_step_sizes` are added.
+- `tcd::TileCoding` carries `reversible` and one `quantize::StepSize` per
+  sub-band (`step_sizes`) instead of `exponents`.
+- `decode` refuses what it does not read yet (several tiles or tile-parts, other progression orders, precinct sizes,
   SOP/EPH, code-block style flags, sub-sampling, image offsets, COC, QCC,
   RGN, POC and PPM/PPT markers, and a JP2 palette, component mapping or
   channel definition box) with `Jp2Error::UnsupportedFeature`.

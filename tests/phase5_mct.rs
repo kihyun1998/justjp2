@@ -71,9 +71,9 @@ fn rct_roundtrip_random() {
 
 #[test]
 fn ict_roundtrip() {
-    let r = vec![128.0f32, 64.0, 200.0, 0.0, 255.0];
-    let g = vec![100.0f32, 32.0, 180.0, 50.0, 128.0];
-    let b = vec![50.0f32, 16.0, 220.0, 100.0, 64.0];
+    let r = vec![128.0f64, 64.0, 200.0, 0.0, 255.0];
+    let g = vec![100.0f64, 32.0, 180.0, 50.0, 128.0];
+    let b = vec![50.0f64, 16.0, 220.0, 100.0, 64.0];
     let mut c0 = r.clone();
     let mut c1 = g.clone();
     let mut c2 = b.clone();
@@ -104,9 +104,9 @@ fn ict_roundtrip() {
 #[test]
 fn ict_precision() {
     // Single pixel, check forward+inverse error < 0.5
-    let mut c0 = vec![200.0f32];
-    let mut c1 = vec![100.0f32];
-    let mut c2 = vec![50.0f32];
+    let mut c0 = vec![200.0f64];
+    let mut c1 = vec![100.0f64];
+    let mut c2 = vec![50.0f64];
     let orig = (c0[0], c1[0], c2[0]);
     ict_forward(&mut c0, &mut c1, &mut c2);
     ict_inverse(&mut c0, &mut c1, &mut c2);

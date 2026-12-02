@@ -21,7 +21,7 @@ Read from the source and run, 2026-12-02.
 - Tests: `tests/reference_fixtures.rs`, `tests/phase7_t2.rs`, `tests/phase9_j2k.rs`
 
 ## Reference behaviour
-- Every reversible single-tile fixture decodes to OpenJPEG 2.5.4's output sample for sample: `gray_lossless`, `rgb_lossless`, `multi_res`, `gray_layers` (16×16 code-blocks, 3 layers), `rgb_layers` (8×4 code-blocks, 3 layers) and `gray_lossless.jp2` (`cargo test --test reference_fixtures`, 2026-12-02).
+- Every reversible single-tile fixture decodes to OpenJPEG 2.5.4's output sample for sample: `gray_lossless`, `rgb_lossless`, `multi_res`, `gray_layers` (16×16 code-blocks, 3 layers), `rgb_layers` (8×4 code-blocks, 3 layers) and `gray_lossless.jp2` (`cargo test --test reference_fixtures`, 2026-12-02). The irreversible ones, `gray_lossy` and `rgb_lossy`, decode to within 1 of it, which a misread packet would not give (#4, 2026-12-02).
 
 ## Cross-cutting invariants
 **None.**

@@ -15,37 +15,51 @@ fn no_quantization_passthrough() {
 }
 
 #[test]
-fn scalar_quantize_dequantize() {
-    // Forward then inverse quantization should approximately recover original values
-    let original = vec![1000, -2000, 500, -750, 0, 3000];
-    let mut coeffs = original.clone();
-
+fn step_size_follows_e3() {
     let ss = StepSize {
         exponent: 10,
         mantissa: 512,
     };
-    let guard_bits = 2;
+    assert_eq!(ss.delta(8), 0.3125);
+    assert_eq!(ss.delta(9), 0.625);
+    assert_eq!(ss.delta(10), 1.25);
+    let ss = StepSize {
+        exponent: 0,
+        mantissa: 2047,
+    };
+    assert_eq!(ss.delta(1), 2.0 * (1.0 + 2047.0 / 2048.0));
+}
 
-    quantize_band(&mut coeffs, &ss, guard_bits);
+#[test]
+fn derived_step_sizes_follow_e5() {
+    let ll = StepSize {
+        exponent: 10,
+        mantissa: 100,
+    };
+    let steps = derive_step_sizes(ll, 3).unwrap();
+    let exponents: Vec<u8> = steps.iter().map(|s| s.exponent).collect();
+    assert_eq!(exponents, [10, 10, 10, 10, 9, 9, 9, 8, 8, 8]);
+    assert!(steps.iter().all(|s| s.mantissa == 100));
 
-    // After quantization, values should be smaller (divided by step)
-    // Zero should remain zero
-    assert_eq!(coeffs[4], 0);
+    assert_eq!(derive_step_sizes(ll, 0).unwrap(), [ll]);
+}
 
-    // Now dequantize
-    dequantize_band(&mut coeffs, &ss, guard_bits);
+#[test]
+fn derived_exponent_below_zero_is_refused() {
+    let ll = StepSize {
+        exponent: 1,
+        mantissa: 0,
+    };
+    assert!(derive_step_sizes(ll, 2).is_some());
+    assert!(derive_step_sizes(ll, 3).is_none());
+}
 
-    // Values should be approximately restored (not exact due to quantization loss)
-    // But the signs should be preserved
-    for i in 0..original.len() {
-        if original[i] == 0 {
-            assert_eq!(coeffs[i], 0);
-        } else if original[i] > 0 {
-            assert!(coeffs[i] > 0, "Sign should be preserved for positive values");
-        } else {
-            assert!(coeffs[i] < 0, "Sign should be preserved for negative values");
-        }
-    }
+#[test]
+fn dequantization_follows_e6_with_half_reconstruction() {
+    let doubled = [0, 3, -3, 13, 12, -14, 6];
+    let mut out = [f64::NAN; 7];
+    dequantize_band(&doubled, 0.5, &mut out);
+    assert_eq!(out, [0.0, 0.75, -0.75, 3.25, 3.0, -3.5, 1.5]);
 }
 
 #[test]
@@ -123,10 +137,6 @@ fn zero_coefficient() {
 
     // Forward quantization
     quantize_band(&mut coeffs, &ss, 2);
-    assert_eq!(coeffs[0], 0);
-
-    // Inverse dequantization
-    dequantize_band(&mut coeffs, &ss, 2);
     assert_eq!(coeffs[0], 0);
 
     // No quantization

@@ -20,7 +20,7 @@ Read from the source and its tests; not compared with T.800 or OpenJPEG in this 
 - Tests: `tests/phase2_mqc.rs`
 
 ## Reference behaviour
-- The decoder reads OpenJPEG-made code-blocks: every reversible single-tile fixture decodes to OpenJPEG's output (`tests/reference_fixtures.rs`, 2026-12-02). The encoder is checked only by round trips; no known-answer vector from the standard is in the repo.
+- The decoder reads OpenJPEG-made code-blocks: every reversible single-tile fixture decodes to OpenJPEG's output, and every irreversible one to within 1 of it (`tests/reference_fixtures.rs`, 2026-12-02). The encoder is checked only by round trips; no known-answer vector from the standard is in the repo.
 
 ## Cross-cutting invariants
 **None.**

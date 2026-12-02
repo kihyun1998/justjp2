@@ -3,14 +3,20 @@
 //! Reads the main header, checks that the codestream uses only what the tile
 //! decoder reads, finds the tile's data and hands it to [`tcd::decode_tile`].
 //!
-//! What is read: one tile in one tile-part, the reversible 5/3 transform with
-//! or without the reversible colour transform, LRCP progression, default
-//! precincts, no SOP or EPH markers, no code-block style flags, components
-//! without sub-sampling and an image without offsets. Anything else is
-//! refused with [`Jp2Error::UnsupportedFeature`].
+//! What is read: one tile in one tile-part; the reversible 5/3 transform
+//! without quantization, with or without the reversible colour transform, or
+//! the irreversible 9/7 transform with derived or expounded scalar
+//! quantization, with or without the irreversible colour transform; LRCP
+//! progression, default precincts, no SOP or EPH markers, no code-block
+//! style flags, components without sub-sampling and an image without
+//! offsets. Anything else T.800 allows is refused with
+//! [`Jp2Error::UnsupportedFeature`]; what it does not allow, such as a
+//! quantization style the transform does not take, is
+//! [`Jp2Error::InvalidData`].
 
 use crate::error::{Jp2Error, Result};
 use crate::marker::*;
+use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
 use crate::tcd::{self, TcdComponent, TileCoding, TileComponent};
 
@@ -32,6 +38,7 @@ pub fn j2k_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
     let mut reader = SliceReader::new(data);
     let (header, others, stop) = read_main_header(&mut reader)?;
     check_main_header(&header, &others)?;
+    let step_sizes = step_sizes(&header.qcd, u32::from(header.cod.num_decomp))?;
     if stop != SOT {
         return Err(Jp2Error::InvalidData(
             "codestream has no tile-part".to_string(),
@@ -73,14 +80,10 @@ pub fn j2k_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
         cblk_w_exp: u32::from(header.cod.cblk_width_exp) + 2,
         cblk_h_exp: u32::from(header.cod.cblk_height_exp) + 2,
         num_layers: u32::from(header.cod.num_layers),
+        reversible: header.cod.transform == 1,
         use_mct: header.cod.mct == 1,
         guard_bits: u32::from(header.qcd.quant_style >> 5),
-        exponents: header
-            .qcd
-            .stepsizes
-            .iter()
-            .map(|&s| u32::from(s >> 3))
-            .collect(),
+        step_sizes,
     };
 
     let samples = tcd::decode_tile(body, &components, &coding)?;
@@ -124,6 +127,40 @@ pub fn j2k_decode_with_reduce(
 pub fn j2k_read_header(data: &[u8]) -> Result<J2kHeader> {
     let mut reader = SliceReader::new(data);
     read_main_header(&mut reader).map(|(header, _, _)| header)
+}
+
+fn step_sizes(qcd: &QcdMarker, num_decomp: u32) -> Result<Vec<StepSize>> {
+    let style = qcd.quant_style & 0x1F;
+    let bands = if style == 1 {
+        1
+    } else {
+        1 + 3 * num_decomp as usize
+    };
+    if qcd.stepsizes.len() < bands {
+        return Err(Jp2Error::InvalidData(format!(
+            "QCD: {} exponents for {bands} sub-bands",
+            qcd.stepsizes.len()
+        )));
+    }
+    match style {
+        0 => Ok(qcd
+            .stepsizes
+            .iter()
+            .map(|&s| StepSize {
+                exponent: (s >> 3) as u8,
+                mantissa: 0,
+            })
+            .collect()),
+        1 => quantize::derive_step_sizes(StepSize::from_u16(qcd.stepsizes[0]), num_decomp)
+            .ok_or_else(|| {
+                Jp2Error::InvalidData("QCD: a derived step size exponent falls below 0".to_string())
+            }),
+        _ => Ok(qcd
+            .stepsizes
+            .iter()
+            .map(|&s| StepSize::from_u16(s))
+            .collect()),
+    }
 }
 
 fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u16)> {
@@ -295,28 +332,16 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
             cod.cblk_style
         )));
     }
-    match cod.transform {
-        1 => {}
-        0 => return Err(unsupported("the irreversible 9/7 transform")),
-        t => return Err(Jp2Error::InvalidData(format!("COD: wavelet transform {t}"))),
-    }
-
-    let qcd = &header.qcd;
-    if qcd.quant_style & 0x1F != 0 {
-        return Err(unsupported(format!(
-            "quantization style {} with the reversible transform",
-            qcd.quant_style & 0x1F
-        )));
-    }
-    let bands = 1 + 3 * cod.num_decomp as usize;
-    if qcd.stepsizes.len() < bands {
-        return Err(Jp2Error::InvalidData(format!(
-            "QCD: {} exponents for {bands} sub-bands",
-            qcd.stepsizes.len()
-        )));
-    }
-
-    Ok(())
+    let style = header.qcd.quant_style & 0x1F;
+    let transform = match (cod.transform, style) {
+        (1, 0) | (0, 1) | (0, 2) => return Ok(()),
+        (1, _) => "reversible",
+        (0, _) => "irreversible 9/7",
+        (t, _) => return Err(Jp2Error::InvalidData(format!("COD: wavelet transform {t}"))),
+    };
+    Err(Jp2Error::InvalidData(format!(
+        "QCD: quantization style {style} with the {transform} transform"
+    )))
 }
 
 fn read_tile_part<'a>(data: &'a [u8], reader: &mut SliceReader) -> Result<&'a [u8]> {

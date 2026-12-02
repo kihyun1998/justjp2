@@ -345,10 +345,6 @@ fn coding_styles_not_read_are_refused() {
         data[at] = style;
         assert_unsupported(&data, &format!("code-block style 0x{style:02X}"));
     }
-    let mut data = fixture("gray_lossless.j2k");
-    let at = segment(&data, COD) + 13;
-    data[at] = 0;
-    assert_unsupported(&data, "9/7");
 }
 
 #[test]
@@ -390,11 +386,106 @@ fn image_geometry_not_read_is_refused() {
 }
 
 #[test]
-fn quantization_with_the_reversible_transform_is_refused() {
-    let mut data = fixture("gray_lossless.j2k");
+fn quantization_with_the_reversible_transform_is_invalid() {
+    for style in [1, 2] {
+        let data = with_qcd_style(&fixture("gray_lossless.j2k"), style);
+        assert_invalid(
+            &data,
+            &format!("QCD: quantization style {style} with the reversible transform"),
+        );
+    }
+}
+
+fn with_qcd_style(data: &[u8], style: u8) -> Vec<u8> {
+    let mut data = data.to_vec();
     let qcd = segment(&data, QCD);
-    data[qcd + 4] = (data[qcd + 4] & 0xE0) | 0x02;
-    assert_unsupported(&data, "quantization style 2");
+    data[qcd + 4] = (data[qcd + 4] & 0xE0) | style;
+    data
+}
+
+#[test]
+fn no_quantization_with_the_irreversible_transform_is_invalid() {
+    let data = with_qcd_style(&fixture("gray_lossy.j2k"), 0);
+    assert_invalid(
+        &data,
+        "QCD: quantization style 0 with the irreversible 9/7 transform",
+    );
+
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD) + 13;
+    data[at] = 0;
+    assert_invalid(
+        &data,
+        "QCD: quantization style 0 with the irreversible 9/7 transform",
+    );
+}
+
+#[test]
+fn derived_quantization_decodes_as_its_expounded_equivalent() {
+    let original = fixture("gray_lossy.j2k");
+    let num_decomp = original[segment(&original, COD) + 9] as usize;
+    let qcd = segment(&original, QCD);
+    let ll = u16::from_be_bytes([original[qcd + 5], original[qcd + 6]]);
+    let (ll_exponent, mantissa) = (ll >> 11, ll & 0x7FF);
+
+    let mut expounded = original.clone();
+    for band in 0..1 + 3 * num_decomp {
+        let nb = if band == 0 {
+            num_decomp
+        } else {
+            num_decomp - (band - 1) / 3
+        };
+        let exponent = ll_exponent as usize - num_decomp + nb;
+        let value = ((exponent as u16) << 11) | mantissa;
+        expounded[qcd + 5 + 2 * band..qcd + 7 + 2 * band].copy_from_slice(&value.to_be_bytes());
+    }
+    let len = u16::from_be_bytes([original[qcd + 2], original[qcd + 3]]) as usize;
+    let derived = [
+        &original[..qcd + 2],
+        &5u16.to_be_bytes()[..],
+        &[(original[qcd + 4] & 0xE0) | 1],
+        &ll.to_be_bytes()[..],
+        &original[qcd + 2 + len..],
+    ]
+    .concat();
+
+    let from_original = j2k::j2k_decode(&original).unwrap().0;
+    let from_expounded = j2k::j2k_decode(&expounded).unwrap().0;
+    let from_derived = j2k::j2k_decode(&derived).unwrap().0;
+    assert_ne!(from_expounded, from_original);
+    assert_eq!(from_derived, from_expounded);
+}
+
+#[test]
+fn too_few_step_sizes_are_invalid() {
+    let original = fixture("gray_lossy.j2k");
+    let qcd = segment(&original, QCD);
+    let len = u16::from_be_bytes([original[qcd + 2], original[qcd + 3]]) as usize;
+    let all_bands = 1 + 3 * original[segment(&original, COD) + 9] as usize;
+    for (style, values) in [(2u8, all_bands - 1), (1, 0)] {
+        let segment_len = 3 + 2 * values;
+        let data = [
+            &original[..qcd + 2],
+            &(segment_len as u16).to_be_bytes()[..],
+            &[(original[qcd + 4] & 0xE0) | style],
+            &original[qcd + 5..qcd + 5 + 2 * values],
+            &original[qcd + 2 + len..],
+        ]
+        .concat();
+        let bands = if style == 1 { 1 } else { all_bands };
+        assert_invalid(
+            &data,
+            &format!("QCD: {values} exponents for {bands} sub-bands"),
+        );
+    }
+}
+
+#[test]
+fn derived_exponent_below_zero_is_invalid() {
+    let mut data = with_qcd_style(&fixture("gray_lossy.j2k"), 1);
+    let qcd = segment(&data, QCD);
+    data[qcd + 5] &= 0x07;
+    assert_invalid(&data, "derived step size exponent");
 }
 
 #[test]

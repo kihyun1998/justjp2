@@ -5,6 +5,7 @@ use justjp2::{Component, Image};
 
 const EXACT: i32 = 0;
 const IRREVERSIBLE_BOUND: i32 = 1;
+const IRREVERSIBLE_DIFFERING_SHARE: f64 = 0.01;
 
 struct Pnm {
     width: u32,
@@ -81,7 +82,7 @@ fn image_from_pnm(pnm: &Pnm) -> Image {
     }
 }
 
-fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32) {
+fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32, differing_share: f64) {
     assert_eq!(
         (image.width, image.height, image.components.len()),
         (reference.width, reference.height, reference.channels),
@@ -99,12 +100,16 @@ fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32) {
             "{label}: component {c} sample count"
         );
         let mut outside = 0;
+        let mut differing = 0;
         let mut worst = (0, 0, 0, 0);
         for (i, &got) in comp.data.iter().enumerate() {
             let expected = i32::from(reference.samples[i * reference.channels + c]);
             let diff = (got - expected).abs();
             if diff > bound {
                 outside += 1;
+            }
+            if diff > 0 {
+                differing += 1;
             }
             if diff > worst.0 {
                 worst = (diff, i, got, expected);
@@ -117,13 +122,32 @@ fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32) {
             "{label}: component {c} has {outside} samples off by more than {bound}; \
              the largest is {diff} at ({x}, {y}): decoded {got}, reference {expected}"
         );
+        assert!(
+            differing as f64 <= differing_share * comp.data.len() as f64,
+            "{label}: component {c} has {differing} of {} samples differing, \
+             more than a share of {differing_share}",
+            comp.data.len()
+        );
     }
 }
 
-fn assert_decodes_to(name: &str, reference: &str, bound: i32) {
+fn assert_decodes_to(name: &str, reference: &str, bound: i32, differing_share: f64) {
     let image =
         justjp2::decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: decode failed: {e:?}"));
-    assert_matches(name, &image, &read_pnm(reference), bound);
+    assert_matches(name, &image, &read_pnm(reference), bound, differing_share);
+}
+
+fn assert_decodes_exactly(name: &str, reference: &str) {
+    assert_decodes_to(name, reference, EXACT, 0.0);
+}
+
+fn assert_decodes_within_the_bound(name: &str, reference: &str) {
+    assert_decodes_to(
+        name,
+        reference,
+        IRREVERSIBLE_BOUND,
+        IRREVERSIBLE_DIFFERING_SHARE,
+    );
 }
 
 #[test]
@@ -137,38 +161,38 @@ fn reversible_references_equal_their_sources() {
         ("rgb_layers.ppm", "src_rgb_29x23.ppm"),
     ] {
         let source_image = image_from_pnm(&read_pnm(source));
-        assert_matches(reference, &source_image, &read_pnm(reference), EXACT);
+        assert_matches(reference, &source_image, &read_pnm(reference), EXACT, 0.0);
     }
 }
 
 #[test]
 fn gray_lossless() {
-    assert_decodes_to("gray_lossless.j2k", "gray_lossless.pgm", EXACT);
+    assert_decodes_exactly("gray_lossless.j2k", "gray_lossless.pgm");
 }
 
 #[test]
 fn gray_lossless_jp2() {
-    assert_decodes_to("gray_lossless.jp2", "gray_lossless.pgm", EXACT);
+    assert_decodes_exactly("gray_lossless.jp2", "gray_lossless.pgm");
 }
 
 #[test]
 fn rgb_lossless() {
-    assert_decodes_to("rgb_lossless.j2k", "rgb_lossless.ppm", EXACT);
+    assert_decodes_exactly("rgb_lossless.j2k", "rgb_lossless.ppm");
 }
 
 #[test]
 fn gray_layers() {
-    assert_decodes_to("gray_layers.j2k", "gray_layers.pgm", EXACT);
+    assert_decodes_exactly("gray_layers.j2k", "gray_layers.pgm");
 }
 
 #[test]
 fn rgb_layers() {
-    assert_decodes_to("rgb_layers.j2k", "rgb_layers.ppm", EXACT);
+    assert_decodes_exactly("rgb_layers.j2k", "rgb_layers.ppm");
 }
 
 #[test]
 fn unsupported_fixtures_are_refused() {
-    for name in ["gray_lossy.j2k", "rgb_lossy.j2k", "multi_tile.j2k"] {
+    for name in ["multi_tile.j2k"] {
         match justjp2::decode(&fixture(name)) {
             Err(justjp2::Jp2Error::UnsupportedFeature(_)) => {}
             other => panic!("{name}: expected UnsupportedFeature, got {other:?}"),
@@ -177,24 +201,22 @@ fn unsupported_fixtures_are_refused() {
 }
 
 #[test]
-#[ignore = "enabled by #4"]
 fn gray_lossy() {
-    assert_decodes_to("gray_lossy.j2k", "gray_lossy.pgm", IRREVERSIBLE_BOUND);
+    assert_decodes_within_the_bound("gray_lossy.j2k", "gray_lossy.pgm");
 }
 
 #[test]
-#[ignore = "enabled by #4"]
 fn rgb_lossy() {
-    assert_decodes_to("rgb_lossy.j2k", "rgb_lossy.ppm", IRREVERSIBLE_BOUND);
+    assert_decodes_within_the_bound("rgb_lossy.j2k", "rgb_lossy.ppm");
 }
 
 #[test]
 #[ignore = "enabled by #5"]
 fn multi_tile() {
-    assert_decodes_to("multi_tile.j2k", "multi_tile.pgm", EXACT);
+    assert_decodes_exactly("multi_tile.j2k", "multi_tile.pgm");
 }
 
 #[test]
 fn multi_res() {
-    assert_decodes_to("multi_res.j2k", "multi_res.pgm", EXACT);
+    assert_decodes_exactly("multi_res.j2k", "multi_res.pgm");
 }

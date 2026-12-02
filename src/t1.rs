@@ -424,6 +424,36 @@ impl T1 {
         cblksty: CblkStyle,
         pass_rates: &[usize],
     ) -> Result<()> {
+        self.decode_cblk_doubled(
+            data, num_passes, orient, roishift, numbps, cblksty, pass_rates,
+        )?;
+        for d in &mut self.data {
+            let sign = *d & (1u32 << 31);
+            *d = sign | ((*d & 0x7FFF_FFFF) >> 1);
+        }
+        Ok(())
+    }
+
+    /// Decode a code-block as [`T1::decode_cblk`] does, but leave each
+    /// magnitude doubled and not truncated: `2|q| + 2^(Mb − Nb)` for a
+    /// coefficient that became significant, where `Mb − Nb` is its lowest
+    /// decoded bit-plane, and 0 for one that did not. Half of it is the
+    /// T.800 Equation E-6 reconstruction with r = 1/2 in units of the
+    /// sub-band's quantization step.
+    ///
+    /// # Errors
+    /// As [`T1::decode_cblk`].
+    #[allow(clippy::too_many_arguments)]
+    pub fn decode_cblk_doubled(
+        &mut self,
+        data: &[u8],
+        num_passes: u32,
+        orient: Orient,
+        roishift: u32,
+        numbps: u32,
+        cblksty: CblkStyle,
+        pass_rates: &[usize],
+    ) -> Result<()> {
         self.reset_flags();
         for d in &mut self.data {
             *d = 0;
@@ -495,11 +525,6 @@ impl T1 {
                 }
                 bpno -= 1;
             }
-        }
-
-        for d in &mut self.data {
-            let sign = *d & (1u32 << 31);
-            *d = sign | ((*d & 0x7FFF_FFFF) >> 1);
         }
         Ok(())
     }

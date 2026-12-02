@@ -54,7 +54,7 @@ pub fn rct_inverse(c0: &mut [i32], c1: &mut [i32], c2: &mut [i32]) {
 ///
 /// Input:  c0 = R, c1 = G, c2 = B (float samples)
 /// Output: c0 = Y, c1 = Cb, c2 = Cr
-pub fn ict_forward(c0: &mut [f32], c1: &mut [f32], c2: &mut [f32]) {
+pub fn ict_forward(c0: &mut [f64], c1: &mut [f64], c2: &mut [f64]) {
     let n = c0.len().min(c1.len()).min(c2.len());
     for i in 0..n {
         let r = c0[i];
@@ -66,11 +66,11 @@ pub fn ict_forward(c0: &mut [f32], c1: &mut [f32], c2: &mut [f32]) {
     }
 }
 
-/// Inverse Irreversible Color Transform (ICT).
+/// Inverse Irreversible Color Transform (ICT), T.800 Equations G-12 to G-14.
 ///
 /// Input:  c0 = Y, c1 = Cb, c2 = Cr
 /// Output: c0 = R, c1 = G, c2 = B
-pub fn ict_inverse(c0: &mut [f32], c1: &mut [f32], c2: &mut [f32]) {
+pub fn ict_inverse(c0: &mut [f64], c1: &mut [f64], c2: &mut [f64]) {
     let n = c0.len().min(c1.len()).min(c2.len());
     for i in 0..n {
         let y = c0[i];

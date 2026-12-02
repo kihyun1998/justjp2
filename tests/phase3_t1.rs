@@ -100,6 +100,8 @@ fn mag_context_first_refinement() {
 
 // ── Encode/decode roundtrip tests ──
 
+type Decode = fn(&mut T1, &[u8], u32, Orient, u32, u32, CblkStyle, &[usize]) -> justjp2::Result<()>;
+
 fn roundtrip_passes(
     input: &[i32],
     w: u32,
@@ -108,6 +110,18 @@ fn roundtrip_passes(
     cblksty: CblkStyle,
     passes: Option<u32>,
 ) -> Vec<i32> {
+    encode_then_decode(input, w, h, orient, cblksty, passes, T1::decode_cblk)
+}
+
+fn encode_then_decode(
+    input: &[i32],
+    w: u32,
+    h: u32,
+    orient: Orient,
+    cblksty: CblkStyle,
+    passes: Option<u32>,
+    decode: Decode,
+) -> Vec<i32> {
     let mut enc = T1::new(w, h);
     enc.set_data_from_i32(input);
     let numbps = enc.get_numbps();
@@ -115,7 +129,8 @@ fn roundtrip_passes(
     let pass_rates: Vec<usize> = coded.iter().map(|p| p.rate).collect();
 
     let mut dec = T1::new(w, h);
-    dec.decode_cblk(
+    decode(
+        &mut dec,
         &encoded,
         passes.unwrap_or(coded.len() as u32),
         orient,
@@ -212,6 +227,27 @@ fn truncated_passes_reconstruct_at_the_midpoint() {
     assert_eq!(decode(1), -6);
     assert_eq!(decode(3), -5);
     assert_eq!(decode(6), -5);
+}
+
+#[test]
+fn doubled_decoding_keeps_the_half_step() {
+    let decode = |input: i32, passes| {
+        let input = [input];
+        encode_then_decode(
+            &input,
+            1,
+            1,
+            Orient::LL,
+            NO_STYLE,
+            Some(passes),
+            T1::decode_cblk_doubled,
+        )[0]
+    };
+    assert_eq!(decode(6, 1), 12);
+    assert_eq!(decode(6, 3), 14);
+    assert_eq!(decode(6, 7), 13);
+    assert_eq!(decode(-5, 1), -12);
+    assert_eq!(decode(-5, 7), -11);
 }
 
 #[test]
