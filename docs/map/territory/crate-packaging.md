@@ -35,4 +35,4 @@ Read from the files named under *Code*.
 - The README's License section says "Apache-2.0"; the manifest and `LICENSE.md` say `MIT OR Apache-2.0`.
 - The README's feature list includes lossless compression, reduced-resolution decoding and region-of-interest decoding; see [block-coding](block-coding.md), [reduced-resolution-decoding](reduced-resolution-decoding.md) and [region-decoding](region-decoding.md) for what each does today.
 - Making every module private would be a breaking change by the letter; who besides justpdf depends on the internals is unknown.
-- `roadmap.md` marks all twelve phases done. It is a plan written before the code and updated by hand; several notes here record where it and the code differ.
+- `roadmap.md` marked all twelve phases done and was deleted after `c407601` (`git show c407601:roadmap.md`). It was a plan written before the code and updated by hand; several notes here record where it and the code differ.

@@ -29,7 +29,7 @@ Source files, tests and issues are text inside notes, not nodes: there is no not
 A territory is an area of what the system does, not a folder. A note exists when something in the repo commits to the area: code, a test, an open issue with a design. An idea with nothing behind it has no note, and that absence is correct.
 
 Out of scope, with no note:
-- `roadmap.md` — the build plan, written before the code. It is a source the notes check claims against, and several notes record where it and the code differ.
+- `roadmap.md` — the build plan, written before the code, deleted after `c407601`. Notes that cite "the roadmap" or a step number mean that version (`git show c407601:roadmap.md`); they record where the plan and the code differ.
 - `docs/agents/` — setup for agent skills; `docs/agents/thegraph.md` is cited where it records the reference sources.
 - `target/` — build output.
 
