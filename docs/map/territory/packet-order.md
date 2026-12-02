@@ -1,37 +1,41 @@
 # packet-order
 
 ## What it is
-The packet iterator: the sequence of (layer, resolution, component, precinct) in which packets appear, for the five progression orders LRCP, RLCP, RPCL, PCRL and CPRL.
+The sequence of (layer, resolution, component, precinct) in which a tile's packets appear, for the five progression orders LRCP, RLCP, RPCL, PCRL and CPRL.
 
 ## Governing decisions
-**None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02); its Annex B defines the progressions.
+**None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02); B.12.1 defines the progressions.
 
 ## Design model
-Read from the source only. `tcd::read_packets` builds a `PiIterator` in LRCP order for every tile it decodes (2026-12-02); [codestream-framing](codestream-framing.md) refuses the other four orders before it gets there.
-- `PiIterator::new` builds the whole sequence into a `Vec<PacketIndex>` up front and then yields from it.
-- Its input is counts only: components, resolutions per component, and a precinct count per component and resolution. It holds no coordinates, sub-sampling factors or precinct sizes.
-- `generate_lrcp` nests layer, resolution, component, precinct index, skipping resolutions a component does not have. A resolution with no precincts yields no packets, as T.800 B.6 requires.
+Read from the source and checked against T.800 (11/2015 edition) B.12.1 and Equation B-20, rendered from the PDF, 2026-12-02. `tcd::read_packets` calls `pi::packet_order` once per tile with the order from the tile's COD; each `tcd` resolution holds the `PiResolution` it hands over, built in `tcd::build_resolution`.
+- Input: the tile's top-left corner on the reference grid, and per component its sub-sampling factors and, per resolution, the resolution's top-left corner on its own grid (`trx0`, `try0`), its precinct exponents (PPx, PPy) and its precinct counts (B-16). Output: the whole sequence as a `Vec<PacketIndex>`, the precinct numbered in raster order within its resolution (B.6).
+- LRCP and RLCP nest layer and resolution (in their order), then component, then precinct index, skipping a resolution a component does not have; resolution indices start at the NL·LL band for every component (B.12).
+- RPCL, PCRL and CPRL are defined by a walk over every reference-grid point `(x, y)` of the tile: the next precinct of a component and resolution is taken where `y` is a multiple of `YRsiz · 2^(PPy + NL − r)`, or is the tile's top edge while `try0` is not a multiple of `2^PPy`, and likewise in `x`; Equation B-20 names the precinct. `packet_order` computes, for each precinct, the one `(x, y)` where that test first holds: the tile's edge for a first row or column cut by it, otherwise the precinct's start mapped to the reference grid. Sorting by `(r, y, x, i)`, `(y, x, i, r)` or `(i, y, x, r)` then gives the walk's sequence, with all layers of a precinct together, innermost. Why one point per precinct: a row `m` of precincts starts at `m · 2^PPy` on the resolution grid, so its reference-grid multiple is the only `y` of the walk that maps to it; when `try0` is not on a boundary, row 0 has no multiple inside the tile, and the tile's edge stands for it. OpenJPEG walks the grid in steps of the smallest precinct (`pi.c — opj_pi_next_rpcl`); the sort was chosen over that walk because it needs no step size and visits each precinct once, a judgement made with #5.
+- A resolution with no precincts yields no packets (B.6); an empty precinct still has its packets.
+- Coordinates are worked in `u128` and clamped to `u64`, so precinct exponents up to 15 with 32 levels cannot overflow.
 - Input bound: the sequence is as long as layers × precincts; `tcd::read_packets` refuses a header whose count exceeds the body's byte count before building it.
-- `ProgOrder` and its `from_u8` live in `types.rs`; this is their only user.
+- `ProgOrder` and its `from_u8` live in `types.rs`.
 
 ## Code
-- `src/pi.rs — PiIterator`, `PiImage`, `PiParams`, `PacketIndex`, `generate_lrcp`, `generate_rlcp`, `generate_rpcl`, `generate_pcrl`, `generate_cprl`
+- `src/pi.rs — packet_order`, `start_on_grid`, `PiComponent`, `PiResolution`, `PacketIndex`
 - `src/tcd.rs — read_packets` (the caller)
 - `src/types.rs — ProgOrder`
-- Tests: `tests/phase7_pi.rs`
+- Tests: `tests/phase7_pi.rs` (sequences worked by hand from B.12.1: two components with different precinct footprints, and a tile edge at x = 3 cutting a precinct)
 
 ## Reference behaviour
-- LRCP: the order the OpenJPEG-made fixtures are read in; a misplaced packet misreads every header after it, and they decode exactly (`tests/reference_fixtures.rs`, 2026-12-02). The other four orders: **None.**
+- Every order decodes OpenJPEG 2.5.4's fixtures exactly: LRCP in all the older fixtures; `rgb_rlcp.j2k`; and `rgb_rpcl`, `rgb_pcrl`, `rgb_cprl.j2k`, three components on 13×11 tiles whose origins 13 and 26 are not precinct boundaries, with non-square precincts that differ per resolution, three layers (`tests/reference_fixtures.rs`, 2026-12-02); `tile_lossy.j2k` and `tile_override.j2k` add CPRL and RPCL on irreversible tiles.
+- Mutations run 2026-12-02, each red: swapping two keys of any position-led order; taking a cut precinct at its aligned start instead of the tile's edge (red for PCRL and CPRL; RPCL keeps the same sequence, since every component then moves alike within one resolution); swapping PPx and PPy; reading LRCP as RLCP.
 
 ## Cross-cutting invariants
 **None.**
 
 ## Blast radius
-- [packet-coding](packet-coding.md) — the order here is the order packets must be written and read in.
-- [codestream-framing](codestream-framing.md) — COD's progression byte and the POC marker choose the order; anything but LRCP is refused there.
-- [tile-pipeline](tile-pipeline.md) — precinct counts come from its precinct partition.
+- [packet-coding](packet-coding.md) — the order here is the order packets are read in.
+- [codestream-framing](codestream-framing.md) — COD's progression byte chooses the order; POC, which would change it within a tile, is refused there.
+- [tile-pipeline](tile-pipeline.md) — precinct counts, exponents and resolution corners come from its partition.
+- [tiling](tiling.md) — the tile's corner on the reference grid starts the position-led walk.
 
 ## Known holes / open
-- The three position-first orders (RPCL, PCRL, CPRL) are defined in T.800 by position on the reference grid, which depends on sub-sampling and precinct size. With counts as its only input, this iterator cannot follow that definition when components differ. Only `generate_lrcp` was read in full in this run; the other four generators need reading against T.800 B.12.
-- Progression order changes (POC) are not modelled.
+- Progression order changes (POC, B.12.2 and B.12.3) are not modelled and are refused.
+- Sub-sampled components reach the position-led orders only through `dx` and `dy`; no fixture checks them, and T.800 requires powers of two there, which nothing here checks. Tracked: #6.
 - `types.rs` also defines `J2K_MAXRLVLS`, `J2K_MAXBANDS` and `J2K_MAX_CBLK_SIZE`; nothing in `src/` enforces them.

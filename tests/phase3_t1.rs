@@ -126,7 +126,14 @@ fn encode_then_decode(
     enc.set_data_from_i32(input);
     let numbps = enc.get_numbps();
     let (encoded, coded) = enc.encode_cblk(orient, cblksty);
-    let pass_rates: Vec<usize> = coded.iter().map(|p| p.rate).collect();
+    let mut segments = Vec::new();
+    let mut start = 0;
+    for (i, pass) in coded.iter().enumerate() {
+        if cblksty.terminates_after(i as u32) || i + 1 == coded.len() {
+            segments.push(pass.rate - start);
+            start = pass.rate;
+        }
+    }
 
     let mut dec = T1::new(w, h);
     decode(
@@ -137,7 +144,7 @@ fn encode_then_decode(
         0,
         numbps,
         cblksty,
-        &pass_rates,
+        &segments,
     )
     .unwrap();
     dec.get_data_as_i32()
@@ -302,10 +309,41 @@ fn too_many_bitplanes_is_an_error() {
 // ── Code-block style mode tests ──
 
 #[test]
-fn bypass_mode() {
+fn bypass_terminates_and_reads_raw_passes_as_table_d9_gives() {
+    let style = CblkStyle::BYPASS;
+    let terminated: Vec<u32> = (0..19).filter(|&p| style.terminates_after(p)).collect();
+    assert_eq!(terminated, [9, 11, 12, 14, 15, 17, 18]);
+    let raw: Vec<u32> = (0..19).filter(|&p| style.is_raw(p)).collect();
+    assert_eq!(raw, [10, 11, 13, 14, 16, 17]);
+}
+
+#[test]
+fn termall_terminates_every_pass() {
+    assert!((0..40).all(|p| CblkStyle::TERMALL.terminates_after(p)));
+    assert!((0..40).all(|p| !CblkStyle::empty().terminates_after(p)));
+    assert!((0..40).all(|p| !CblkStyle::empty().is_raw(p)));
+}
+
+#[test]
+fn reset_with_termall_mode() {
     assert_eq!(
-        roundtrip_styled(&MIXED_4X4, 4, 4, Orient::LL, CblkStyle::BYPASS),
+        roundtrip_styled(
+            &MIXED_4X4,
+            4,
+            4,
+            Orient::LL,
+            CblkStyle::RESET | CblkStyle::TERMALL
+        ),
         MIXED_4X4
+    );
+}
+
+#[test]
+fn vsc_mode() {
+    let input: Vec<i32> = (0..64).map(|i| (i * 37 % 61) - 30).collect();
+    assert_eq!(
+        roundtrip_styled(&input, 8, 8, Orient::HH, CblkStyle::VSC),
+        input
     );
 }
 

@@ -1,6 +1,6 @@
 # Reference fixtures
 
-`tests/reference_fixtures.rs` decodes each `.j2k` file here with `justjp2::decode` and compares every sample with the file OpenJPEG's decoder wrote for it. `tests/phase11_compat.rs` reads the same `.j2k` files' main headers.
+`tests/reference_fixtures.rs` decodes each `.j2k` file here with `justjp2::decode`, and some also with `justjp2::decode_with_reduce`, and compares every sample with the file OpenJPEG's decoder wrote for it. `tests/phase11_compat.rs` reads the same `.j2k` files' main headers.
 
 | Fixture | Source | Reference output | What it is | Compared |
 |---|---|---|---|---|
@@ -13,10 +13,32 @@
 | `gray_layers.j2k` | `src_gray_61x45.pgm` | `gray_layers.pgm` | 1 component, 8-bit, single tile, 5/3 reversible, 4 resolutions, 16×16 code-blocks, 3 quality layers | exactly |
 | `rgb_layers.j2k` | `src_rgb_29x23.ppm` | `rgb_layers.ppm` | 3 components, 8-bit, single tile, 5/3 reversible with RCT, 3 resolutions, 8×4 code-blocks, 3 quality layers | exactly |
 | `gray_lossless.jp2` | `src_gray_29x23.pgm` | `gray_lossless.pgm` | as `gray_lossless.j2k`, in a JP2 file | exactly |
+| `rgb_rlcp.j2k` | `src_rgb_29x23.ppm` | `rgb_rlcp.ppm` | as `rgb_layers` with 64×64 code-blocks, RLCP, precincts 16×16 at the finest resolution, halved below | exactly |
+| `rgb_rpcl.j2k`, `rgb_pcrl.j2k`, `rgb_cprl.j2k` | `src_rgb_29x23.ppm` | `rgb_rpcl.ppm`, `rgb_pcrl.ppm`, `rgb_cprl.ppm` | 3 components with RCT, 13×11 tiles (3×3, origins 13 and 26 not on a precinct boundary), 3 resolutions, precincts 16×8, 8×16 and 8×8 from the finest resolution down, 3 layers, in RPCL, PCRL and CPRL | exactly |
+| `sop_eph.j2k` | `src_rgb_29x23.ppm` | `sop_eph.ppm` | as `rgb_rlcp` in LRCP with default precincts, an SOP marker before each packet and an EPH marker after each header | exactly |
+| `tile_parts.j2k` | `src_gray_61x45.pgm` | `tile_parts.pgm` | as `multi_tile`, each tile in 3 tile-parts, one per resolution | exactly |
+| `tile_odd.j2k` | `src_gray_61x45.pgm` | `tile_odd.pgm` | 1 component, 23×19 tiles (3×3, origins 23, 46, 19 and 38), 3 resolutions | exactly |
+| `style_1.j2k` … `style_63.j2k` | `src_gray_61x45.pgm` | `style_1.pgm` … `style_63.pgm` | 1 component, single tile, 3 resolutions, 16×16 code-blocks, 3 layers, the code-block style flag of the name: 1 bypass, 2 reset, 4 termination on each pass, 8 vertically causal contexts, 16 predictable termination, 32 segmentation symbols, 63 all six | exactly |
+| `tile_lossy.j2k` | `src_gray_61x45.pgm` | `tile_lossy.pgm` | 1 component, 32×32 tiles, 9/7 irreversible, 3 resolutions, 2 layers (rates 8:1 and 4:1), CPRL, precincts 16×16 halved below, bypass and termination on each pass | within 1 |
+| `tile_odd_lossy.j2k` | `src_gray_61x45.pgm` | `tile_odd_lossy.pgm` | as `tile_odd`, 9/7 irreversible, rate 4:1 | within 1 |
+| `tile_override.j2k` | `src_gray_61x45.pgm` | `tile_override.pgm` | 32×32 tiles; tiles 0 and 3 as `multi_tile`, tiles 1 and 2 from a 9/7 stream (2 resolutions, rate 3:1, RPCL, 16×16 code-blocks, precincts, SOP and EPH) whose COD and QCD sit in their tile-part headers | within 1 |
 
-Every other coding parameter is `opj_compress`'s default, as each file's COD segment and tile-parts show: one quality layer and 64×64 code-blocks unless the table says otherwise, LRCP, default precincts, no SOP or EPH, no code-block style flags, one tile-part per tile. The `_layers` fixtures exist to reach several code-blocks per sub-band and several layers, which none of the others do; their last layer is lossless. The bound for the irreversible fixtures is explained in `docs/map/territory/reference-comparison.md`.
+Reduced-resolution references, written by `opj_decompress -r`:
 
-For the reversible fixtures the reference output is sample for sample equal to the source; `reversible_references_equal_their_sources` checks it. `opj_decompress` writes the same bytes for `gray_lossless.jp2` as for `gray_lossless.j2k` (compared 2026-12-02), so the JP2 fixture shares `gray_lossless.pgm`.
+| Fixture | Reduce | Reference output | Compared |
+|---|---|---|---|
+| `multi_res.j2k` | 1, 3 | `multi_res_r1.pgm`, `multi_res_r3.pgm` | exactly |
+| `tile_odd.j2k` | 1, 2 | `tile_odd_r1.pgm`, `tile_odd_r2.pgm` | exactly |
+| `rgb_lossless.j2k` | 1 | `rgb_lossless_r1.ppm` | exactly |
+| `gray_lossless.j2k`, `gray_lossless.jp2` | 1 | `gray_lossless_r1.pgm` | exactly |
+| `rgb_lossy.j2k` | 1 | `rgb_lossy_r1.ppm` | within 1 |
+| `tile_lossy.j2k` | 1 | `tile_lossy_r1.pgm` | within 1 |
+
+Every coding parameter the table does not name is `opj_compress`'s default, as each file's COD segment and tile-parts show: one quality layer and 64×64 code-blocks unless the table says otherwise, LRCP, default precincts, no SOP or EPH, no code-block style flags, one tile-part per tile. The `_layers` fixtures exist to reach several code-blocks per sub-band and several layers; their last layer is lossless, as is that of every other fixture with layers but `tile_lossy`. The `style_` fixtures use 16×16 code-blocks and layers so that codeword segments run across packets and each block has four stripes. The bound for the irreversible fixtures is explained in `docs/map/territory/reference-comparison.md`.
+
+For the reversible fixtures the full-resolution reference output is sample for sample equal to the source; `reversible_references_equal_their_sources` checks it. `opj_decompress` writes the same bytes for `gray_lossless.jp2` as for `gray_lossless.j2k`, at full resolution and with `-r 1` (compared 2026-12-02), so the JP2 fixture shares `gray_lossless.pgm` and `gray_lossless_r1.pgm`.
+
+`opj_compress` writes no COD or QCD in a tile-part header, so `gen_tile_override.py` (Python 3.12.0, no dependencies) splices `tile_override.j2k` from two encodings of the same image on the same tile grid: the main header and tiles 0 and 3 come from the first, tiles 1 and 2 from the second with its main-header COD and QCD inserted after their SOT and their `Psot` grown to match. `opj_decompress` returns, for each tile, the samples it returns for that tile when decoding its source stream alone (compared 2026-12-02); the two source streams are not kept.
 
 ## Tool
 
@@ -53,8 +75,38 @@ opj_compress -i src_gray_29x23.pgm -o gray_lossless.jp2 -n 3
 
 for f in gray_lossless gray_lossy multi_tile multi_res gray_layers; do opj_decompress -i $f.j2k -o $f.pgm; done
 for f in rgb_lossless rgb_lossy rgb_layers; do opj_decompress -i $f.j2k -o $f.ppm; done
+
+opj_compress -i src_rgb_29x23.ppm  -o rgb_rlcp.j2k   -n 3 -p RLCP -c [16,16] -r 8,3,1
+opj_compress -i src_rgb_29x23.ppm  -o rgb_rpcl.j2k   -n 3 -t 13,11 -p RPCL -c [16,8],[8,16],[8,8] -r 8,3,1
+opj_compress -i src_rgb_29x23.ppm  -o rgb_pcrl.j2k   -n 3 -t 13,11 -p PCRL -c [16,8],[8,16],[8,8] -r 8,3,1
+opj_compress -i src_rgb_29x23.ppm  -o rgb_cprl.j2k   -n 3 -t 13,11 -p CPRL -c [16,8],[8,16],[8,8] -r 8,3,1
+opj_compress -i src_rgb_29x23.ppm  -o sop_eph.j2k    -n 3 -SOP -EPH -r 8,3,1
+opj_compress -i src_gray_61x45.pgm -o tile_parts.j2k -n 3 -t 32,32 -TP R
+opj_compress -i src_gray_61x45.pgm -o tile_odd.j2k   -n 3 -t 23,19
+for m in 1 2 4 8 16 32 63; do
+  opj_compress -i src_gray_61x45.pgm -o style_$m.j2k -n 3 -b 16,16 -r 20,10,1 -M $m
+done
+opj_compress -i src_gray_61x45.pgm -o tile_lossy.j2k -n 3 -t 32,32 -I -r 8,4 -p CPRL -c [16,16] -M 5
+opj_compress -i src_gray_61x45.pgm -o tile_odd_lossy.j2k -n 3 -t 23,19 -I -r 4
+opj_compress -i src_gray_61x45.pgm -o override_a.j2k -n 3 -t 32,32
+opj_compress -i src_gray_61x45.pgm -o override_b.j2k -n 2 -t 32,32 -I -r 3 -p RPCL -b 16,16 -c [16,16] -SOP -EPH
+python gen_tile_override.py override_a.j2k override_b.j2k tile_override.j2k 1,2
+rm override_a.j2k override_b.j2k
+
+for f in tile_parts tile_odd tile_lossy tile_odd_lossy tile_override style_1 style_2 style_4 style_8 style_16 style_32 style_63; do
+  opj_decompress -i $f.j2k -o $f.pgm
+done
+for f in rgb_rlcp rgb_rpcl rgb_pcrl rgb_cprl sop_eph; do opj_decompress -i $f.j2k -o $f.ppm; done
+opj_decompress -i multi_res.j2k     -o multi_res_r1.pgm     -r 1
+opj_decompress -i multi_res.j2k     -o multi_res_r3.pgm     -r 3
+opj_decompress -i tile_odd.j2k      -o tile_odd_r1.pgm      -r 1
+opj_decompress -i tile_odd.j2k      -o tile_odd_r2.pgm      -r 2
+opj_decompress -i rgb_lossless.j2k  -o rgb_lossless_r1.ppm  -r 1
+opj_decompress -i gray_lossless.j2k -o gray_lossless_r1.pgm -r 1
+opj_decompress -i rgb_lossy.j2k     -o rgb_lossy_r1.ppm     -r 1
+opj_decompress -i tile_lossy.j2k    -o tile_lossy_r1.pgm    -r 1
 ```
 
-`-n` is the number of resolutions (decomposition levels plus one), `-I` selects the 9/7 irreversible transform, `-r 4` asks for a 4:1 compression ratio (a list gives one ratio per layer, `1` meaning lossless), `-b` sets the code-block size, and `-t` sets the tile size. With three components `opj_compress` turns the colour transform on by default.
+`-n` is the number of resolutions (decomposition levels plus one), `-I` selects the 9/7 irreversible transform, `-r 4` asks for a 4:1 compression ratio (a list gives one ratio per layer, `1` meaning lossless), `-b` sets the code-block size, and `-t` sets the tile size. `-p` sets the progression order, `-c` the precinct sizes from the finest resolution down (the last one halved for the resolutions left), `-TP R` one tile-part per resolution, `-SOP` and `-EPH` the markers, and `-M` the code-block style flags as a sum. For `opj_decompress`, `-r` is the number of resolution levels to discard. With three components `opj_compress` turns the colour transform on by default.
 
 A fixture added for a new case gets its row in the table and its command here.

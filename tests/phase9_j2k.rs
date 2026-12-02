@@ -73,6 +73,7 @@ fn parse_cod() {
         cblk_height_exp: 4,
         cblk_style: 0,
         transform: 1,
+        precinct_sizes: Vec::new(),
     };
     let mut writer = VecWriter::new();
     write_cod(&mut writer, &cod);
@@ -159,6 +160,7 @@ fn write_read_cod_roundtrip() {
         cblk_height_exp: 3,
         cblk_style: 0,
         transform: 0,
+        precinct_sizes: vec![0x44, 0x55, 0x66, 0x77],
     };
 
     let mut writer = VecWriter::new();
@@ -176,6 +178,7 @@ fn write_read_cod_roundtrip() {
     assert_eq!(parsed.cblk_width_exp, 3);
     assert_eq!(parsed.cblk_height_exp, 3);
     assert_eq!(parsed.transform, 0);
+    assert_eq!(parsed.precinct_sizes, [0x44, 0x55, 0x66, 0x77]);
 }
 
 #[test]
@@ -323,42 +326,55 @@ fn markers_that_change_decoding_are_refused() {
 }
 
 #[test]
-fn coding_styles_not_read_are_refused() {
-    for scod in [0x02, 0x04, 0x08] {
-        let mut data = fixture("gray_lossless.j2k");
-        let at = segment(&data, COD) + 4;
-        data[at] = scod;
-        assert_unsupported(
-            &data,
-            ["", "", "SOP", "", "EPH", "", "", "", "coding style"][scod as usize],
-        );
-    }
-    for order in 1..=4 {
-        let mut data = fixture("gray_lossless.j2k");
-        let at = segment(&data, COD) + 5;
-        data[at] = order;
-        assert_unsupported(&data, &format!("progression order {order}"));
-    }
-    for style in [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40] {
+fn coding_styles_outside_part_1_are_refused() {
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD) + 4;
+    data[at] = 0x08;
+    assert_unsupported(&data, "coding style 0x08");
+    for style in [0x40, 0x80] {
         let mut data = fixture("gray_lossless.j2k");
         let at = segment(&data, COD) + 12;
         data[at] = style;
-        assert_unsupported(&data, &format!("code-block style 0x{style:02X}"));
+        assert_unsupported(
+            &data,
+            &format!("code-block style 0x{style:02X}, outside ITU-T T.800"),
+        );
     }
 }
 
-#[test]
-fn precinct_sizes_are_refused_without_losing_the_marker_walk() {
-    let data = fixture("gray_lossless.j2k");
-    let cod = segment(&data, COD);
+fn with_precinct_sizes(data: &[u8], sizes: &[u8]) -> Vec<u8> {
+    let cod = segment(data, COD);
     let len = u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize;
-    let resolutions = data[cod + 9] as usize + 1;
     let mut patched = data[..cod + 2 + len].to_vec();
-    patched[cod + 4] = 0x01;
-    patched[cod + 2..cod + 4].copy_from_slice(&((len + resolutions) as u16).to_be_bytes());
-    patched.extend(std::iter::repeat(0xFF).take(resolutions));
+    patched[cod + 4] |= 0x01;
+    patched[cod + 2..cod + 4].copy_from_slice(&((len + sizes.len()) as u16).to_be_bytes());
+    patched.extend_from_slice(sizes);
     patched.extend_from_slice(&data[cod + 2 + len..]);
-    assert_unsupported(&patched, "precinct sizes");
+    patched
+}
+
+#[test]
+fn precincts_of_the_default_size_decode_as_the_default() {
+    let data = fixture("gray_lossless.j2k");
+    let resolutions = data[segment(&data, COD) + 9] as usize + 1;
+    let patched = with_precinct_sizes(&data, &vec![0xFF; resolutions]);
+    assert_eq!(
+        j2k::j2k_decode(&patched).unwrap().0,
+        j2k::j2k_decode(&data).unwrap().0
+    );
+}
+
+#[test]
+fn a_precinct_exponent_of_zero_above_resolution_0_is_invalid() {
+    let data = fixture("gray_lossless.j2k");
+    assert_invalid(
+        &with_precinct_sizes(&data, &[0x00, 0xFF, 0xF0]),
+        "precinct exponent of 0 at resolution 2",
+    );
+    assert_invalid(
+        &with_precinct_sizes(&data, &[0xFF, 0xFF]),
+        "cannot hold 3 precinct sizes",
+    );
 }
 
 #[test]
@@ -367,11 +383,6 @@ fn image_geometry_not_read_is_refused() {
     let at = segment(&data, SIZ) + 41;
     data[at] = 2;
     assert_unsupported(&data, "sub-sampled component 0");
-
-    let mut data = fixture("gray_lossless.j2k");
-    let siz = segment(&data, SIZ);
-    data[siz + 22..siz + 26].copy_from_slice(&16u32.to_be_bytes());
-    assert_unsupported(&data, "2x1 tiles");
 
     let mut data = fixture("gray_lossless.j2k");
     let siz = segment(&data, SIZ);
@@ -489,18 +500,111 @@ fn derived_exponent_below_zero_is_invalid() {
 }
 
 #[test]
-fn several_tile_parts_are_refused() {
+fn a_tile_without_a_tile_part_is_invalid() {
+    let mut data = fixture("gray_lossless.j2k");
+    let siz = segment(&data, SIZ);
+    data[siz + 22..siz + 26].copy_from_slice(&16u32.to_be_bytes());
+    assert_invalid(&data, "tile 1 has no tile-part");
+
     let mut data = fixture("gray_lossless.j2k");
     let sot = first_sot(&data);
-    data[sot + 11] = 2;
-    assert_unsupported(&data, "more than one tile-part");
+    data[sot + 4..sot + 6].copy_from_slice(&1u16.to_be_bytes());
+    assert_invalid(&data, "SOT: tile 1 of a grid of 1");
 }
 
 #[test]
-fn reduced_resolution_is_refused() {
-    match j2k::j2k_decode_with_reduce(&fixture("gray_lossless.j2k"), 1) {
-        Err(Jp2Error::UnsupportedFeature(_)) => {}
-        other => panic!("expected UnsupportedFeature, got {other:?}"),
+fn more_tiles_than_a_tile_index_names_are_invalid() {
+    let mut data = fixture("gray_lossless.j2k");
+    let siz = segment(&data, SIZ);
+    data[siz + 6..siz + 10].copy_from_slice(&300_000u32.to_be_bytes());
+    data[siz + 22..siz + 26].copy_from_slice(&1u32.to_be_bytes());
+    assert_invalid(&data, "300000x1 tiles");
+}
+
+#[test]
+fn tile_parts_out_of_order_are_invalid() {
+    let mut data = fixture("gray_lossless.j2k");
+    let sot = first_sot(&data);
+    data[sot + 10] = 1;
+    assert_invalid(&data, "tile-part 1 of tile 0 where tile-part 0 is next");
+
+    let mut data = fixture("tile_parts.j2k");
+    let second = first_sot(&data)
+        + 2
+        + data[first_sot(&data) + 2..]
+            .windows(2)
+            .position(|w| w == [0xFF, 0x90])
+            .unwrap();
+    assert_eq!(data[second + 10..second + 12], [1, 3]);
+    data[second + 11] = 1;
+    assert_invalid(&data, "tile-part 1 of a tile in 1");
+}
+
+fn in_tile_part_header(data: &[u8], tile_part: usize, bytes: &[u8]) -> Vec<u8> {
+    let sot = data
+        .windows(2)
+        .enumerate()
+        .filter(|(_, w)| *w == [0xFF, 0x90])
+        .map(|(i, _)| i)
+        .nth(tile_part)
+        .unwrap();
+    let mut patched = [&data[..sot + 12], bytes, &data[sot + 12..]].concat();
+    let psot = u32::from_be_bytes(patched[sot + 6..sot + 10].try_into().unwrap());
+    patched[sot + 6..sot + 10].copy_from_slice(&(psot + bytes.len() as u32).to_be_bytes());
+    patched
+}
+
+#[test]
+fn a_tile_part_cod_or_qcd_equal_to_the_main_one_changes_nothing() {
+    let data = fixture("gray_lossless.j2k");
+    let cod = segment(&data, COD);
+    let cod_len = 2 + u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize;
+    let qcd = segment(&data, QCD);
+    let qcd_len = 2 + u16::from_be_bytes([data[qcd + 2], data[qcd + 3]]) as usize;
+    let markers = [&data[cod..cod + cod_len], &data[qcd..qcd + qcd_len]].concat();
+    assert_eq!(
+        j2k::j2k_decode(&in_tile_part_header(&data, 0, &markers))
+            .unwrap()
+            .0,
+        j2k::j2k_decode(&data).unwrap().0
+    );
+}
+
+#[test]
+fn tile_part_headers_follow_figures_a4_and_a5() {
+    let data = fixture("tile_parts.j2k");
+    let cod = segment(&data, COD);
+    let cod_marker =
+        data[cod..cod + 2 + u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize].to_vec();
+    assert_invalid(
+        &in_tile_part_header(&data, 1, &cod_marker),
+        "marker 0xFF52 in a tile-part header other than the first",
+    );
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &[cod_marker.clone(), cod_marker].concat()),
+        "a second marker 0xFF52",
+    );
+    for (code, named) in [
+        (COC, "0xFF53"),
+        (QCC, "0xFF5D"),
+        (RGN, "0xFF5E"),
+        (POC, "0xFF5F"),
+        (PPT, "0xFF61"),
+    ] {
+        let mut bytes = code.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
+        assert_unsupported(&in_tile_part_header(&data, 0, &bytes), named);
+    }
+}
+
+#[test]
+fn reduce_beyond_the_decomposition_levels_is_invalid() {
+    let data = fixture("gray_lossless.j2k");
+    let (_, info) = j2k::j2k_decode_with_reduce(&data, 2).unwrap();
+    assert_eq!((info[0].width, info[0].height), (8, 6));
+    match j2k::j2k_decode_with_reduce(&data, 3) {
+        Err(Jp2Error::InvalidData(msg)) if msg.contains("reduce 3") => {}
+        other => panic!("expected InvalidData, got {other:?}"),
     }
 }
 

@@ -25,18 +25,40 @@ bitflags::bitflags! {
     /// Code-block coding style (cblksty) flags.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct CblkStyle: u8 {
-        /// BYPASS (LAZY): use raw coding for sig/ref passes after 4th bitplane
+        /// BYPASS (LAZY): significance propagation and magnitude refinement
+        /// passes from the fifth bit-plane on are raw bits (T.800 D.6).
         const BYPASS  = 0x01;
-        /// RESET: reset MQC contexts after each pass
+        /// RESET: the contexts are reset after each coding pass.
         const RESET   = 0x02;
-        /// TERMALL: terminate all passes (flush after every pass)
+        /// TERMALL: every coding pass is terminated (Table D.8).
         const TERMALL = 0x04;
-        /// VSC: vertical stripe causal context (not implemented yet)
+        /// VSC: vertically causal context formation (T.800 D.7).
         const VSC     = 0x08;
-        /// PTERM: predictable termination
+        /// PTERM: predictable termination (D.4.2); it changes only how the
+        /// encoder terminates.
         const PTERM   = 0x10;
-        /// SEGSYM: segmentation symbols
+        /// SEGSYM: a segmentation symbol ends each cleanup pass (D.5).
         const SEGSYM  = 0x20;
+    }
+}
+
+impl CblkStyle {
+    /// Whether coding pass `pass` of a code-block, counted from 0 at its first
+    /// cleanup pass, ends a codeword segment: under TERMALL every pass does
+    /// (Table D.8); under BYPASS the tenth pass, the fourth cleanup, does, and
+    /// after it every raw magnitude refinement pass and every cleanup pass
+    /// (Table D.9), that is, wherever the next pass switches between raw and
+    /// arithmetic coding. The last pass a code-block has ends one too.
+    pub fn terminates_after(self, pass: u32) -> bool {
+        self.contains(Self::TERMALL) || self.is_raw(pass) != self.is_raw(pass + 1)
+    }
+
+    /// Whether coding pass `pass`, counted as in
+    /// [`CblkStyle::terminates_after`], is read as raw bits: a significance
+    /// propagation or magnitude refinement pass from the fifth bit-plane on,
+    /// under BYPASS (T.800 D.6).
+    pub fn is_raw(self, pass: u32) -> bool {
+        self.contains(Self::BYPASS) && pass >= 10 && pass % 3 != 0
     }
 }
 
@@ -88,6 +110,7 @@ pub struct T1 {
     /// Dimensions: flags_stride * (h + 2).
     flags: Vec<CoeffFlags>,
     flags_stride: usize,
+    vsc: bool,
 }
 
 impl T1 {
@@ -100,6 +123,7 @@ impl T1 {
             data: vec![0u32; (w * h) as usize],
             flags: vec![CoeffFlags::default(); flag_count],
             flags_stride: stride,
+            vsc: false,
         }
     }
 
@@ -160,18 +184,24 @@ impl T1 {
         y as usize * self.w as usize + x as usize
     }
 
-    /// Returns whether any of the 8 neighbors is significant.
+    #[inline]
+    fn sees_south(&self, y: u32) -> bool {
+        !(self.vsc && y % 4 == 3)
+    }
+
     fn has_significant_neighbor(&self, x: u32, y: u32) -> bool {
         let fi = self.fi(x, y);
         let s = self.flags_stride;
-        self.flags[fi - s - 1].significant
-            || self.flags[fi - s].significant
-            || self.flags[fi - s + 1].significant
-            || self.flags[fi - 1].significant
-            || self.flags[fi + 1].significant
-            || self.flags[fi + s - 1].significant
-            || self.flags[fi + s].significant
-            || self.flags[fi + s + 1].significant
+        let f = &self.flags;
+        f[fi - s - 1].significant
+            || f[fi - s].significant
+            || f[fi - s + 1].significant
+            || f[fi - 1].significant
+            || f[fi + 1].significant
+            || (self.sees_south(y)
+                && (f[fi + s - 1].significant
+                    || f[fi + s].significant
+                    || f[fi + s + 1].significant))
     }
 
     /// Update flags after a coefficient becomes significant.
@@ -187,15 +217,14 @@ impl T1 {
     pub fn get_zc_ctx(&self, x: u32, y: u32, orient: Orient) -> usize {
         let fi = self.fi(x, y);
         let s = self.flags_stride;
+        let sig = |i: usize| u32::from(self.flags[i].significant);
+        let south = u32::from(self.sees_south(y));
 
-        let sig_n = self.flags[fi - s].significant as u32;
-        let sig_s = self.flags[fi + s].significant as u32;
-        let sig_w = self.flags[fi - 1].significant as u32;
-        let sig_e = self.flags[fi + 1].significant as u32;
-        let sum_d = self.flags[fi - s - 1].significant as u32
-            + self.flags[fi - s + 1].significant as u32
-            + self.flags[fi + s - 1].significant as u32
-            + self.flags[fi + s + 1].significant as u32;
+        let sig_n = sig(fi - s);
+        let sig_s = south * sig(fi + s);
+        let sig_w = sig(fi - 1);
+        let sig_e = sig(fi + 1);
+        let sum_d = sig(fi - s - 1) + sig(fi - s + 1) + south * (sig(fi + s - 1) + sig(fi + s + 1));
 
         let ctx = match orient {
             Orient::LL | Orient::LH => zc_ctx_hv(sig_w + sig_e, sig_n + sig_s, sum_d),
@@ -226,8 +255,8 @@ impl T1 {
     pub fn get_sc_ctx_and_spb(&self, x: u32, y: u32) -> (usize, u32) {
         let fi = self.fi(x, y);
         let s = self.flags_stride;
-
-        let contrib = |f: &CoeffFlags| -> i32 {
+        let contrib = |i: usize| -> i32 {
+            let f = self.flags[i];
             if !f.significant {
                 0
             } else if f.sign {
@@ -236,9 +265,14 @@ impl T1 {
                 1
             }
         };
+        let south = if self.sees_south(y) {
+            contrib(fi + s)
+        } else {
+            0
+        };
 
-        let h = (contrib(&self.flags[fi - 1]) + contrib(&self.flags[fi + 1])).signum();
-        let v = (contrib(&self.flags[fi - s]) + contrib(&self.flags[fi + s])).signum();
+        let h = (contrib(fi - 1) + contrib(fi + 1)).signum();
+        let v = (contrib(fi - s) + south).signum();
 
         let (label, xor_bit) = match (h, v) {
             (1, 1) => (13, 0u32),
@@ -321,12 +355,11 @@ impl T1 {
         }
 
         self.reset_flags();
+        self.vsc = cblksty.contains(CblkStyle::VSC);
 
         let termall = cblksty.contains(CblkStyle::TERMALL);
         let reset = cblksty.contains(CblkStyle::RESET);
 
-        // When TERMALL: each pass gets its own MQC segment, concatenated.
-        // Otherwise: single MQC stream for all passes.
         let mut all_bytes: Vec<u8> = Vec::new();
         let mut mqc = MqcEncoder::new();
         Self::init_mqc_contexts_enc(&mut mqc);
@@ -346,17 +379,15 @@ impl T1 {
                 _ => unreachable!(),
             }
 
-            // TERMALL: flush after every pass (including last)
             if termall {
                 mqc.flush();
-                all_bytes.extend_from_slice(&mqc.to_vec());
+                all_bytes.extend_from_slice(mqc.as_bytes());
                 passes.push(CblkPass {
                     rate: all_bytes.len(),
                     pass_type: passtype,
                 });
                 if !is_last_pass {
-                    mqc = MqcEncoder::new();
-                    Self::init_mqc_contexts_enc(&mut mqc);
+                    mqc.restart_segment();
                 }
             } else {
                 passes.push(CblkPass {
@@ -365,8 +396,7 @@ impl T1 {
                 });
             }
 
-            // RESET: reset contexts after each pass
-            if reset && !termall {
+            if reset {
                 Self::init_mqc_contexts_enc(&mut mqc);
             }
 
@@ -402,8 +432,10 @@ impl T1 {
     /// `orient` — subband orientation
     /// `roishift` — ROI bit shift (usually 0)
     /// `numbps` — number of bit-planes coded for this block (Mb minus the zero bit-planes)
-    /// `cblksty` — code-block style flags (BYPASS, RESET, TERMALL, etc.)
-    /// `pass_rates` — per-pass cumulative byte offsets (required for TERMALL; ignored otherwise)
+    /// `cblksty` — code-block style flags; each is honoured
+    /// `segments` — the byte length of each codeword segment of `data`, in
+    /// order, where [`CblkStyle::terminates_after`] ends them; when it lists
+    /// fewer than the passes need, the rest of `data` is the next segment
     ///
     /// The decoded values follow T.800 E.1.2.2 with r = 1/2: a coefficient
     /// whose every bit-plane was decoded is exact, and one whose lowest decoded
@@ -422,10 +454,10 @@ impl T1 {
         roishift: u32,
         numbps: u32,
         cblksty: CblkStyle,
-        pass_rates: &[usize],
+        segments: &[usize],
     ) -> Result<()> {
         self.decode_cblk_doubled(
-            data, num_passes, orient, roishift, numbps, cblksty, pass_rates,
+            data, num_passes, orient, roishift, numbps, cblksty, segments,
         )?;
         for d in &mut self.data {
             let sign = *d & (1u32 << 31);
@@ -452,9 +484,10 @@ impl T1 {
         roishift: u32,
         numbps: u32,
         cblksty: CblkStyle,
-        pass_rates: &[usize],
+        segments: &[usize],
     ) -> Result<()> {
         self.reset_flags();
+        self.vsc = cblksty.contains(CblkStyle::VSC);
         for d in &mut self.data {
             *d = 0;
         }
@@ -468,25 +501,17 @@ impl T1 {
             )));
         }
 
-        let termall = cblksty.contains(CblkStyle::TERMALL);
-        let reset = cblksty.contains(CblkStyle::RESET);
-
-        // For TERMALL, each pass is a separate segment.
-        // pass_rates[i] = cumulative end offset for pass i.
-        let segment = |start: usize, end: usize| -> &[u8] {
-            let end = end.min(data.len());
-            &data[start.min(end)..end]
+        let segment = |index: usize, start: usize| -> &[u8] {
+            let rest = &data[start.min(data.len())..];
+            let len = segments
+                .get(index)
+                .map_or(rest.len(), |&l| l.min(rest.len()));
+            &rest[..len]
         };
-        let mut seg_start = 0usize;
-
-        let mut mqc = if termall && !pass_rates.is_empty() {
-            let seg_end = pass_rates[0];
-            let d = MqcDecoder::new(segment(0, seg_end));
-            seg_start = seg_end;
-            d
-        } else {
-            MqcDecoder::new(data)
-        };
+        let mut seg_index = 0;
+        let first = segment(0, 0);
+        let mut seg_end = first.len();
+        let mut mqc = MqcDecoder::new(first);
         Self::init_mqc_contexts_dec(&mut mqc);
 
         let order = self.stripe_order();
@@ -494,27 +519,35 @@ impl T1 {
         let mut bpno = roishift + numbps - 1;
 
         for p in 0..num_passes {
-            match passtype {
-                0 => self.dec_sigpass(&mut mqc, bpno, orient, &order),
-                1 => self.dec_refpass(&mut mqc, bpno, &order),
-                2 => self.dec_clnpass(&mut mqc, bpno, orient),
-                _ => unreachable!(),
-            }
-
-            // TERMALL: init new decoder for next segment
-            if termall {
-                let next_pass = (p + 1) as usize;
-                if next_pass < num_passes as usize && next_pass < pass_rates.len() {
-                    let seg_end = pass_rates[next_pass];
-                    mqc = MqcDecoder::new(segment(seg_start, seg_end));
-                    Self::init_mqc_contexts_dec(&mut mqc);
-                    seg_start = seg_end;
+            let raw = cblksty.is_raw(p);
+            match (passtype, raw) {
+                (0, false) => self.dec_sigpass(&mut mqc, bpno, orient, &order),
+                (0, true) => self.dec_sigpass_raw(&mut mqc, bpno, &order),
+                (1, false) => self.dec_refpass(&mut mqc, bpno, &order),
+                (1, true) => self.dec_refpass_raw(&mut mqc, bpno, &order),
+                _ => {
+                    self.dec_clnpass(&mut mqc, bpno, orient);
+                    if cblksty.contains(CblkStyle::SEGSYM) {
+                        for _ in 0..4 {
+                            mqc.decode(T1_CTXNO_UNI);
+                        }
+                    }
                 }
             }
 
-            // RESET: reset contexts after each pass
-            if reset && !termall {
+            if cblksty.contains(CblkStyle::RESET) && !raw {
                 Self::init_mqc_contexts_dec(&mut mqc);
+            }
+
+            if p + 1 < num_passes && cblksty.terminates_after(p) {
+                seg_index += 1;
+                let next = segment(seg_index, seg_end);
+                seg_end += next.len();
+                if cblksty.is_raw(p + 1) {
+                    mqc.restart_raw(next);
+                } else {
+                    mqc.restart(next);
+                }
             }
 
             passtype += 1;
@@ -667,6 +700,10 @@ impl T1 {
     fn dec_newly_significant(&mut self, mqc: &mut MqcDecoder, bpno: u32, x: u32, y: u32) {
         let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
         let sign = (mqc.decode(sc_ctx) ^ spb) != 0;
+        self.set_newly_significant(bpno, x, y, sign);
+    }
+
+    fn set_newly_significant(&mut self, bpno: u32, x: u32, y: u32, sign: bool) {
         let di = self.di(x, y);
         let oneplushalf = (2u32 << bpno) | (1u32 << bpno);
         self.data[di] = (u32::from(sign) << 31) | oneplushalf;
@@ -694,21 +731,56 @@ impl T1 {
         }
     }
 
+    fn dec_sigpass_raw(&mut self, mqc: &mut MqcDecoder, bpno: u32, order: &[(u32, u32)]) {
+        for &(x, y) in order {
+            let fi = self.fi(x, y);
+            if self.flags[fi].significant || !self.has_significant_neighbor(x, y) {
+                continue;
+            }
+            if mqc.raw_decode() != 0 {
+                let sign = mqc.raw_decode() != 0;
+                self.set_newly_significant(bpno, x, y, sign);
+            }
+            self.flags[fi].visited = true;
+        }
+    }
+
     fn dec_refpass(&mut self, mqc: &mut MqcDecoder, bpno: u32, order: &[(u32, u32)]) {
+        self.refine(
+            bpno,
+            order,
+            |t1, x, y, mqc: &mut MqcDecoder| mqc.decode(t1.get_mag_ctx(x, y)),
+            mqc,
+        );
+    }
+
+    fn dec_refpass_raw(&mut self, mqc: &mut MqcDecoder, bpno: u32, order: &[(u32, u32)]) {
+        self.refine(
+            bpno,
+            order,
+            |_, _, _, mqc: &mut MqcDecoder| mqc.raw_decode(),
+            mqc,
+        );
+    }
+
+    fn refine(
+        &mut self,
+        bpno: u32,
+        order: &[(u32, u32)],
+        bit: impl Fn(&Self, u32, u32, &mut MqcDecoder) -> u32,
+        mqc: &mut MqcDecoder,
+    ) {
         let half = 1u32 << bpno;
         for &(x, y) in order {
             let fi = self.fi(x, y);
             if !self.flags[fi].significant || self.flags[fi].visited {
                 continue;
             }
-
-            let ctx = self.get_mag_ctx(x, y);
-            let bit = mqc.decode(ctx);
-
+            let b = bit(self, x, y, mqc);
             let di = self.di(x, y);
             let sign = self.data[di] & (1u32 << 31);
             let mag = self.data[di] & 0x7FFF_FFFF;
-            let mag = if bit != 0 { mag + half } else { mag - half };
+            let mag = if b != 0 { mag + half } else { mag - half };
             self.data[di] = sign | mag;
             self.flags[fi].refined = true;
         }

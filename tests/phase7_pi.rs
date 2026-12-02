@@ -1,195 +1,215 @@
-use justjp2::pi::{PacketIndex, PiImage, PiIterator, PiParams};
+use justjp2::pi::{packet_order, PacketIndex, PiComponent, PiResolution};
 use justjp2::types::ProgOrder;
 
-/// Helper: create a simple image with 2 components, 2 resolution levels each,
-/// and varying precinct counts.
-fn test_image() -> PiImage {
-    PiImage {
-        num_comps: 2,
-        num_res: vec![2, 2],
-        num_precincts: vec![
-            // comp 0: res 0 -> (1,1)=1 precinct, res 1 -> (2,1)=2 precincts
-            vec![(1, 1), (2, 1)],
-            // comp 1: res 0 -> (1,1)=1 precinct, res 1 -> (1,2)=2 precincts
-            vec![(1, 1), (1, 2)],
-        ],
+fn res(x0: u32, y0: u32, pp: u32, across: u32, down: u32) -> PiResolution {
+    PiResolution {
+        x0,
+        y0,
+        ppx: pp,
+        ppy: pp,
+        precincts_across: across,
+        precincts_down: down,
     }
 }
 
-/// Expected total valid packets = num_layers * sum over comps of sum over res of precincts
-/// = 2 * ((1+2) + (1+2)) = 2 * 6 = 12
-fn expected_packet_count(num_layers: u32) -> usize {
-    // comp0: res0=1, res1=2 -> 3
-    // comp1: res0=1, res1=2 -> 3
-    // total per layer = 6
-    (num_layers as usize) * 6
+fn two_components() -> Vec<PiComponent> {
+    vec![
+        PiComponent {
+            dx: 1,
+            dy: 1,
+            resolutions: vec![res(0, 0, 1, 2, 2), res(0, 0, 3, 1, 1)],
+        },
+        PiComponent {
+            dx: 1,
+            dy: 1,
+            resolutions: vec![res(0, 0, 2, 1, 1), res(0, 0, 2, 2, 2)],
+        },
+    ]
+}
+
+fn order(
+    order: ProgOrder,
+    layers: u32,
+    comps: &[PiComponent],
+    x0: u32,
+) -> Vec<(u32, u32, u32, u32)> {
+    packet_order(order, layers, x0, 0, comps)
+        .into_iter()
+        .map(|p: PacketIndex| (p.layer, p.res, p.comp, p.precinct))
+        .collect()
 }
 
 #[test]
-fn lrcp_order() {
-    let image = test_image();
-    let params = PiParams {
-        num_layers: 2,
-        prog_order: ProgOrder::Lrcp,
-    };
-    let iter = PiIterator::new(image, params);
-    let packets: Vec<PacketIndex> = iter.packets().to_vec();
-
-    assert_eq!(packets.len(), expected_packet_count(2));
-
-    // LRCP: layer is outermost loop
-    // All packets with layer=0 should come before all packets with layer=1
-    let first_layer1 = packets.iter().position(|p| p.layer == 1).unwrap();
-    let last_layer0 = packets.iter().rposition(|p| p.layer == 0).unwrap();
-    assert!(last_layer0 < first_layer1);
-
-    // Within a layer, resolution is the next loop
-    // For layer=0: all res=0 packets before res=1 packets
-    let layer0: Vec<_> = packets.iter().filter(|p| p.layer == 0).collect();
-    let first_res1_in_l0 = layer0.iter().position(|p| p.res == 1).unwrap();
-    let last_res0_in_l0 = layer0.iter().rposition(|p| p.res == 0).unwrap();
-    assert!(last_res0_in_l0 < first_res1_in_l0);
+fn lrcp_nests_layer_resolution_component_precinct() {
+    assert_eq!(
+        order(ProgOrder::Lrcp, 2, &two_components(), 0),
+        [
+            (0, 0, 0, 0),
+            (0, 0, 0, 1),
+            (0, 0, 0, 2),
+            (0, 0, 0, 3),
+            (0, 0, 1, 0),
+            (0, 1, 0, 0),
+            (0, 1, 1, 0),
+            (0, 1, 1, 1),
+            (0, 1, 1, 2),
+            (0, 1, 1, 3),
+            (1, 0, 0, 0),
+            (1, 0, 0, 1),
+            (1, 0, 0, 2),
+            (1, 0, 0, 3),
+            (1, 0, 1, 0),
+            (1, 1, 0, 0),
+            (1, 1, 1, 0),
+            (1, 1, 1, 1),
+            (1, 1, 1, 2),
+            (1, 1, 1, 3),
+        ]
+    );
 }
 
 #[test]
-fn rlcp_order() {
-    let image = test_image();
-    let params = PiParams {
-        num_layers: 2,
-        prog_order: ProgOrder::Rlcp,
-    };
-    let iter = PiIterator::new(image, params);
-    let packets: Vec<PacketIndex> = iter.packets().to_vec();
-
-    assert_eq!(packets.len(), expected_packet_count(2));
-
-    // RLCP: resolution is outermost loop
-    let first_res1 = packets.iter().position(|p| p.res == 1).unwrap();
-    let last_res0 = packets.iter().rposition(|p| p.res == 0).unwrap();
-    assert!(last_res0 < first_res1);
-
-    // Within a resolution, layer is the next loop
-    let res0: Vec<_> = packets.iter().filter(|p| p.res == 0).collect();
-    let first_layer1_in_r0 = res0.iter().position(|p| p.layer == 1).unwrap();
-    let last_layer0_in_r0 = res0.iter().rposition(|p| p.layer == 0).unwrap();
-    assert!(last_layer0_in_r0 < first_layer1_in_r0);
+fn rlcp_nests_resolution_layer_component_precinct() {
+    assert_eq!(
+        order(ProgOrder::Rlcp, 2, &two_components(), 0),
+        [
+            (0, 0, 0, 0),
+            (0, 0, 0, 1),
+            (0, 0, 0, 2),
+            (0, 0, 0, 3),
+            (0, 0, 1, 0),
+            (1, 0, 0, 0),
+            (1, 0, 0, 1),
+            (1, 0, 0, 2),
+            (1, 0, 0, 3),
+            (1, 0, 1, 0),
+            (0, 1, 0, 0),
+            (0, 1, 1, 0),
+            (0, 1, 1, 1),
+            (0, 1, 1, 2),
+            (0, 1, 1, 3),
+            (1, 1, 0, 0),
+            (1, 1, 1, 0),
+            (1, 1, 1, 1),
+            (1, 1, 1, 2),
+            (1, 1, 1, 3),
+        ]
+    );
 }
 
 #[test]
-fn rpcl_order() {
-    let image = test_image();
-    let params = PiParams {
-        num_layers: 2,
-        prog_order: ProgOrder::Rpcl,
-    };
-    let iter = PiIterator::new(image, params);
-    let packets: Vec<PacketIndex> = iter.packets().to_vec();
-
-    assert_eq!(packets.len(), expected_packet_count(2));
-
-    // RPCL: resolution is outermost
-    let first_res1 = packets.iter().position(|p| p.res == 1).unwrap();
-    let last_res0 = packets.iter().rposition(|p| p.res == 0).unwrap();
-    assert!(last_res0 < first_res1);
-
-    // Within a resolution, precinct is the next loop, then comp, then layer
-    // For res=0: all packets have precinct=0 (both comps have 1 precinct at res 0)
-    let res0: Vec<_> = packets.iter().filter(|p| p.res == 0).collect();
-    assert!(res0.iter().all(|p| p.precinct == 0));
+fn rpcl_visits_positions_within_each_resolution() {
+    assert_eq!(
+        order(ProgOrder::Rpcl, 1, &two_components(), 0),
+        [
+            (0, 0, 0, 0),
+            (0, 0, 1, 0),
+            (0, 0, 0, 1),
+            (0, 0, 0, 2),
+            (0, 0, 0, 3),
+            (0, 1, 0, 0),
+            (0, 1, 1, 0),
+            (0, 1, 1, 1),
+            (0, 1, 1, 2),
+            (0, 1, 1, 3),
+        ]
+    );
 }
 
 #[test]
-fn pcrl_order() {
-    let image = test_image();
-    let params = PiParams {
-        num_layers: 2,
-        prog_order: ProgOrder::Pcrl,
-    };
-    let iter = PiIterator::new(image, params);
-    let packets: Vec<PacketIndex> = iter.packets().to_vec();
-
-    assert_eq!(packets.len(), expected_packet_count(2));
-
-    // PCRL: precinct is outermost, then component, then resolution, then layer
-    // Precinct 0 packets should come before precinct 1 packets
-    let first_prec1 = packets.iter().position(|p| p.precinct == 1).unwrap();
-    let last_prec0 = packets.iter().rposition(|p| p.precinct == 0).unwrap();
-    assert!(last_prec0 < first_prec1);
+fn pcrl_visits_resolutions_at_each_position() {
+    assert_eq!(
+        order(ProgOrder::Pcrl, 1, &two_components(), 0),
+        [
+            (0, 0, 0, 0),
+            (0, 1, 0, 0),
+            (0, 0, 1, 0),
+            (0, 1, 1, 0),
+            (0, 0, 0, 1),
+            (0, 1, 1, 1),
+            (0, 0, 0, 2),
+            (0, 1, 1, 2),
+            (0, 0, 0, 3),
+            (0, 1, 1, 3),
+        ]
+    );
 }
 
 #[test]
-fn cprl_order() {
-    let image = test_image();
-    let params = PiParams {
-        num_layers: 2,
-        prog_order: ProgOrder::Cprl,
-    };
-    let iter = PiIterator::new(image, params);
-    let packets: Vec<PacketIndex> = iter.packets().to_vec();
-
-    assert_eq!(packets.len(), expected_packet_count(2));
-
-    // CPRL: component is outermost
-    let first_comp1 = packets.iter().position(|p| p.comp == 1).unwrap();
-    let last_comp0 = packets.iter().rposition(|p| p.comp == 0).unwrap();
-    assert!(last_comp0 < first_comp1);
-
-    // Within a component, precinct is next
-    let comp0: Vec<_> = packets.iter().filter(|p| p.comp == 0).collect();
-    let first_prec1_in_c0 = comp0.iter().position(|p| p.precinct == 1).unwrap();
-    let last_prec0_in_c0 = comp0.iter().rposition(|p| p.precinct == 0).unwrap();
-    assert!(last_prec0_in_c0 < first_prec1_in_c0);
+fn cprl_visits_positions_within_each_component() {
+    assert_eq!(
+        order(ProgOrder::Cprl, 1, &two_components(), 0),
+        [
+            (0, 0, 0, 0),
+            (0, 1, 0, 0),
+            (0, 0, 0, 1),
+            (0, 0, 0, 2),
+            (0, 0, 0, 3),
+            (0, 0, 1, 0),
+            (0, 1, 1, 0),
+            (0, 1, 1, 1),
+            (0, 1, 1, 2),
+            (0, 1, 1, 3),
+        ]
+    );
 }
 
 #[test]
-fn packet_count() {
-    let image = test_image();
-    for &order in &[
+fn position_orders_put_layers_innermost() {
+    let packets = order(ProgOrder::Pcrl, 3, &two_components(), 0);
+    assert_eq!(
+        &packets[..4],
+        [(0, 0, 0, 0), (1, 0, 0, 0), (2, 0, 0, 0), (0, 1, 0, 0)]
+    );
+    assert_eq!(packets.len(), 30);
+}
+
+#[test]
+fn a_precinct_cut_by_the_tile_edge_starts_at_the_edge() {
+    let comps = vec![
+        PiComponent {
+            dx: 1,
+            dy: 1,
+            resolutions: vec![res(3, 0, 0, 5, 1)],
+        },
+        PiComponent {
+            dx: 1,
+            dy: 1,
+            resolutions: vec![res(3, 0, 2, 2, 1)],
+        },
+    ];
+    assert_eq!(
+        order(ProgOrder::Pcrl, 1, &comps, 3),
+        [
+            (0, 0, 0, 0),
+            (0, 0, 1, 0),
+            (0, 0, 0, 1),
+            (0, 0, 1, 1),
+            (0, 0, 0, 2),
+            (0, 0, 0, 3),
+            (0, 0, 0, 4),
+        ]
+    );
+}
+
+#[test]
+fn a_resolution_without_precincts_has_no_packets() {
+    let comps = vec![PiComponent {
+        dx: 1,
+        dy: 1,
+        resolutions: vec![res(0, 0, 15, 0, 0), res(0, 0, 15, 1, 1)],
+    }];
+    for o in [
         ProgOrder::Lrcp,
         ProgOrder::Rlcp,
         ProgOrder::Rpcl,
         ProgOrder::Pcrl,
         ProgOrder::Cprl,
     ] {
-        let params = PiParams {
-            num_layers: 3,
-            prog_order: order,
-        };
-        let iter = PiIterator::new(image.clone(), params);
-        // Total = 3 layers * (1+2+1+2) precincts = 3 * 6 = 18
         assert_eq!(
-            iter.packet_count(),
-            expected_packet_count(3),
-            "Failed for {:?}",
-            order
+            order(o, 2, &comps, 0),
+            [(0, 1, 0, 0), (1, 1, 0, 0)],
+            "{o:?}"
         );
     }
-}
-
-#[test]
-fn single_tile_single_comp() {
-    let image = PiImage {
-        num_comps: 1,
-        num_res: vec![1],
-        num_precincts: vec![
-            vec![(1, 1)], // 1 precinct at the only resolution
-        ],
-    };
-    let params = PiParams {
-        num_layers: 1,
-        prog_order: ProgOrder::Lrcp,
-    };
-    let iter = PiIterator::new(image, params);
-    let packets: Vec<PacketIndex> = iter.packets().to_vec();
-
-    assert_eq!(packets.len(), 1);
-    assert_eq!(
-        packets[0],
-        PacketIndex {
-            layer: 0,
-            res: 0,
-            comp: 0,
-            precinct: 0,
-        }
-    );
 }

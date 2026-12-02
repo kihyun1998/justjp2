@@ -1,11 +1,13 @@
 //! Tile decoder (TCD): from the packets of one tile to its samples.
 //!
-//! The tile body is read as T.800 packets in LRCP order (B.9 to B.12), each
-//! code-block is decoded by the block coder (Annex D) and placed in its
-//! sub-band, and the inverse wavelet transform (Annex F), the inverse colour
-//! transform (G.2, G.3) and the DC level shift (G.1) give the samples. On
-//! the irreversible path each sub-band is dequantized (E.1.1) between the
-//! block decoder and the inverse 9/7 transform.
+//! The tile body is read as T.800 packets in the tile's progression order
+//! (B.9 to B.12), each code-block is decoded by the block coder (Annex D) and
+//! placed in its sub-band, and the inverse wavelet transform (Annex F), the
+//! inverse colour transform (G.2, G.3) and the DC level shift (G.1) give the
+//! samples. On the irreversible path each sub-band is dequantized (E.1.1)
+//! between the block decoder and the inverse 9/7 transform. A reduced decode
+//! stops the inverse transform `reduce` levels early and returns the
+//! resolution it reaches.
 //!
 //! Geometry follows the tile-component coordinates of T.800 B.3 to B.7: the
 //! tile-component's rectangle on its own grid gives each resolution's and
@@ -15,10 +17,10 @@
 use crate::dwt;
 use crate::error::{Jp2Error, Result};
 use crate::mct;
-use crate::pi::{PiImage, PiIterator, PiParams};
+use crate::pi::{self, PiComponent, PiResolution};
 use crate::quantize::{self, StepSize};
-use crate::t1::{CblkStyle, Orient, MAX_BITPLANES, T1};
-use crate::t2::{self, PrecinctBand};
+use crate::t1::{Orient, MAX_BITPLANES, T1};
+use crate::t2::{self, PacketSyntax, PrecinctBand};
 use crate::types::ProgOrder;
 
 /// Image component info
@@ -47,6 +49,13 @@ pub struct TileCoding {
     pub cblk_h_exp: u32,
     /// Number of quality layers.
     pub num_layers: u32,
+    /// The progression order of the tile's packets.
+    pub prog_order: ProgOrder,
+    /// The precinct exponents (PPx, PPy) of each resolution level, from the
+    /// NL·LL band up: `num_decomp + 1` pairs.
+    pub precinct_exps: Vec<(u32, u32)>,
+    /// What COD says about SOP and EPH markers and the code-block style.
+    pub packet_syntax: PacketSyntax,
     /// Whether the tile uses the reversible 5/3 transform; otherwise the
     /// irreversible 9/7 transform with scalar quantization.
     pub reversible: bool,
@@ -71,6 +80,10 @@ pub struct TileComponent {
     pub y1: u32,
     pub precision: u32,
     pub signed: bool,
+    /// XRsiz.
+    pub dx: u32,
+    /// YRsiz.
+    pub dy: u32,
 }
 
 impl TileComponent {
@@ -82,7 +95,7 @@ impl TileComponent {
         self.y1 - self.y0
     }
 
-    fn rect(&self) -> Rect {
+    pub(crate) fn rect(&self) -> Rect {
         Rect {
             x0: self.x0,
             y0: self.y0,
@@ -195,11 +208,10 @@ struct PrecinctBandGeometry {
 
 #[derive(Debug)]
 struct Resolution {
+    pi: PiResolution,
     bands: Vec<Band>,
     cblk_w_exp: u32,
     cblk_h_exp: u32,
-    precincts_across: u32,
-    precincts_down: u32,
     precincts: Vec<Vec<PrecinctBand>>,
     geometry: Vec<Vec<PrecinctBandGeometry>>,
 }
@@ -207,13 +219,15 @@ struct Resolution {
 fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Resolution> {
     let nl = coding.num_decomp;
     let res_rect = resolution_rect(tile_comp, nl, r);
-    let ppx = DEFAULT_PRECINCT_EXP;
-    let ppy = DEFAULT_PRECINCT_EXP;
+    let (ppx, ppy) = *coding
+        .precinct_exps
+        .get(r as usize)
+        .ok_or_else(|| Jp2Error::InvalidData(format!("no precinct size for resolution {r}")))?;
 
     let (band_ppx, band_ppy) = if r == 0 {
         (ppx, ppy)
     } else {
-        (ppx - 1, ppy - 1)
+        (ppx.saturating_sub(1), ppy.saturating_sub(1))
     };
     let cblk_w_exp = coding.cblk_w_exp.min(band_ppx);
     let cblk_h_exp = coding.cblk_h_exp.min(band_ppy);
@@ -299,11 +313,17 @@ fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Reso
     }
 
     Ok(Resolution {
+        pi: PiResolution {
+            x0: res_rect.x0,
+            y0: res_rect.y0,
+            ppx,
+            ppy,
+            precincts_across,
+            precincts_down,
+        },
         bands,
         cblk_w_exp,
         cblk_h_exp,
-        precincts_across,
-        precincts_down,
         precincts,
         geometry,
     })
@@ -313,17 +333,26 @@ fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Reso
 // Decode
 // ---------------------------------------------------------------------------
 
-/// Decode one tile: `body` is the tile's packet data (everything between SOD
-/// and the end of its single tile-part), `components` the tile's components
-/// on their own grids.
+/// Decode one tile: `body` is the tile's packet data (the bodies of its
+/// tile-parts, in order), `tile` its rectangle on the reference grid,
+/// `components` the tile's components on their own grids, and `reduce` the
+/// number of finest resolution levels to discard, at most `coding.num_decomp`.
 ///
-/// Returns each component's samples, row-major, `width()` × `height()`.
+/// Returns each component's samples, row-major: the rectangle of resolution
+/// `num_decomp − reduce` of the tile-component (T.800 B-14).
 pub fn decode_tile(
     body: &[u8],
+    tile: Rect,
     components: &[TileComponent],
     coding: &TileCoding,
+    reduce: u32,
 ) -> Result<Vec<Vec<i32>>> {
     let nl = coding.num_decomp;
+    let keep = nl.checked_sub(reduce).ok_or_else(|| {
+        Jp2Error::InvalidData(format!(
+            "reduce {reduce} is more than the {nl} decomposition levels of a tile"
+        ))
+    })?;
 
     let mut resolutions: Vec<Vec<Resolution>> = Vec::with_capacity(components.len());
     for comp in components {
@@ -334,13 +363,15 @@ pub fn decode_tile(
         );
     }
 
-    read_packets(body, coding, &mut resolutions)?;
+    read_packets(body, tile, components, coding, &mut resolutions)?;
 
     let mut samples = Vec::with_capacity(components.len());
     if coding.reversible {
         for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
-            let mut buf = decode_code_blocks(comp, comp_resolutions, true)?;
-            dwt::dwt53_inverse_2d_at(&mut buf, comp.rect(), nl);
+            let out = resolution_rect(comp.rect(), nl, keep);
+            let kept = &comp_resolutions[..=keep as usize];
+            let mut buf = decode_code_blocks(out, kept, coding)?;
+            dwt::dwt53_inverse_2d_at(&mut buf, out, keep);
             samples.push(buf);
         }
         if let [c0, c1, c2, ..] = samples.as_mut_slice() {
@@ -351,9 +382,11 @@ pub fn decode_tile(
     } else {
         let mut real = Vec::with_capacity(components.len());
         for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
-            let doubled = decode_code_blocks(comp, comp_resolutions, false)?;
-            let mut buf = dequantize(comp, comp_resolutions, &doubled);
-            dwt::dwt97_inverse_2d_at(&mut buf, comp.rect(), nl);
+            let out = resolution_rect(comp.rect(), nl, keep);
+            let kept = &comp_resolutions[..=keep as usize];
+            let doubled = decode_code_blocks(out, kept, coding)?;
+            let mut buf = dequantize(comp.precision, out, kept, &doubled);
+            dwt::dwt97_inverse_2d_at(&mut buf, out, keep);
             real.push(buf);
         }
         if let [c0, c1, c2, ..] = real.as_mut_slice() {
@@ -379,31 +412,25 @@ pub fn decode_tile(
 
 fn read_packets(
     body: &[u8],
+    tile: Rect,
+    components: &[TileComponent],
     coding: &TileCoding,
     resolutions: &mut [Vec<Resolution>],
 ) -> Result<()> {
-    let image = PiImage {
-        num_comps: resolutions.len() as u32,
-        num_res: resolutions.iter().map(|r| r.len() as u32).collect(),
-        num_precincts: resolutions
-            .iter()
-            .map(|comp| {
-                comp.iter()
-                    .map(|res| (res.precincts_across, res.precincts_down))
-                    .collect()
-            })
-            .collect(),
-    };
-    let params = PiParams {
-        num_layers: coding.num_layers,
-        prog_order: ProgOrder::Lrcp,
-    };
+    let comps: Vec<PiComponent> = components
+        .iter()
+        .zip(resolutions.iter())
+        .map(|(comp, comp_resolutions)| PiComponent {
+            dx: comp.dx,
+            dy: comp.dy,
+            resolutions: comp_resolutions.iter().map(|res| res.pi.clone()).collect(),
+        })
+        .collect();
 
-    let precincts: u64 = image
-        .num_precincts
+    let precincts: u64 = resolutions
         .iter()
         .flatten()
-        .map(|&(across, down)| u64::from(across) * u64::from(down))
+        .map(|res| u64::from(res.pi.precincts_across) * u64::from(res.pi.precincts_down))
         .sum();
     let packets = precincts.saturating_mul(u64::from(coding.num_layers));
     if packets > body.len() as u64 {
@@ -414,21 +441,27 @@ fn read_packets(
     }
 
     let mut pos = 0usize;
-    for packet in PiIterator::new(image, params) {
+    for packet in pi::packet_order(
+        coding.prog_order,
+        coding.num_layers,
+        tile.x0,
+        tile.y0,
+        &comps,
+    ) {
         let res = &mut resolutions[packet.comp as usize][packet.res as usize];
         let bands = &mut res.precincts[packet.precinct as usize];
-        pos += t2::read_packet(&body[pos..], packet.layer, bands)?;
+        pos += t2::read_packet(&body[pos..], packet.layer, bands, coding.packet_syntax)?;
     }
     Ok(())
 }
 
 fn decode_code_blocks(
-    comp: &TileComponent,
+    out: Rect,
     resolutions: &[Resolution],
-    reversible: bool,
+    coding: &TileCoding,
 ) -> Result<Vec<i32>> {
-    let width = comp.width() as usize;
-    let height = comp.height() as usize;
+    let width = out.width() as usize;
+    let height = out.height() as usize;
     let len = width
         .checked_mul(height)
         .ok_or_else(|| Jp2Error::InvalidData("tile-component too large".to_string()))?;
@@ -437,20 +470,25 @@ fn decode_code_blocks(
     for res in resolutions {
         for (bands, geometry) in res.precincts.iter().zip(&res.geometry) {
             for ((precinct_band, place), band) in bands.iter().zip(geometry).zip(&res.bands) {
-                decode_precinct_band(&mut buf, width, res, band, precinct_band, place, reversible)?;
+                decode_precinct_band(&mut buf, width, res, band, precinct_band, place, coding)?;
             }
         }
     }
     Ok(buf)
 }
 
-fn dequantize(comp: &TileComponent, resolutions: &[Resolution], doubled: &[i32]) -> Vec<f64> {
-    let stride = comp.width() as usize;
+fn dequantize(
+    precision: u32,
+    out_rect: Rect,
+    resolutions: &[Resolution],
+    doubled: &[i32],
+) -> Vec<f64> {
+    let stride = out_rect.width() as usize;
     let mut out = vec![0.0; doubled.len()];
     for band in resolutions.iter().flat_map(|res| &res.bands) {
         let delta = band
             .step
-            .delta(quantize::nominal_range(comp.precision, band.orient));
+            .delta(quantize::nominal_range(precision, band.orient));
         let w = band.rect.width() as usize;
         for y in 0..band.rect.height() as usize {
             let start = (band.buf_y as usize + y) * stride + band.buf_x as usize;
@@ -471,9 +509,9 @@ fn decode_precinct_band(
     band: &Band,
     precinct_band: &PrecinctBand,
     place: &PrecinctBandGeometry,
-    reversible: bool,
+    coding: &TileCoding,
 ) -> Result<()> {
-    let decode = if reversible {
+    let decode = if coding.reversible {
         T1::decode_cblk
     } else {
         T1::decode_cblk_doubled
@@ -517,8 +555,8 @@ fn decode_precinct_band(
                 band.orient,
                 0,
                 numbps,
-                CblkStyle::empty(),
-                &[],
+                coding.packet_syntax.cblk_style,
+                &block.segments,
             )?;
             let values = t1.get_data_as_i32();
 
@@ -543,5 +581,56 @@ fn level_shift_and_clip(data: &mut [i32], precision: u32, signed: bool) {
     };
     for v in data {
         *v = (i64::from(*v) + shift).clamp(min, max) as i32;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolution_origin_and_precinct_counts_follow_b_14_and_b_16() {
+        let coding = TileCoding {
+            num_decomp: 2,
+            cblk_w_exp: 6,
+            cblk_h_exp: 6,
+            num_layers: 1,
+            prog_order: ProgOrder::Pcrl,
+            precinct_exps: vec![(3, 3), (3, 4), (4, 3)],
+            packet_syntax: PacketSyntax::default(),
+            reversible: true,
+            use_mct: false,
+            guard_bits: 2,
+            step_sizes: vec![
+                StepSize {
+                    exponent: 8,
+                    mantissa: 0
+                };
+                7
+            ],
+        };
+        let tile_comp = Rect {
+            x0: 13,
+            y0: 11,
+            x1: 26,
+            y1: 22,
+        };
+        let found: Vec<_> = (0..=2)
+            .map(|r| {
+                let pi = build_resolution(tile_comp, &coding, r).unwrap().pi;
+                (
+                    pi.x0,
+                    pi.y0,
+                    pi.ppx,
+                    pi.ppy,
+                    pi.precincts_across,
+                    pi.precincts_down,
+                )
+            })
+            .collect();
+        assert_eq!(
+            found,
+            [(4, 3, 3, 3, 1, 1), (7, 6, 3, 4, 2, 1), (13, 11, 4, 3, 2, 2)]
+        );
     }
 }

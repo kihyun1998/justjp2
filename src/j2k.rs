@@ -1,15 +1,18 @@
 //! J2K codestream decoding (ITU-T T.800 Annex A).
 //!
 //! Reads the main header, checks that the codestream uses only what the tile
-//! decoder reads, finds the tile's data and hands it to [`tcd::decode_tile`].
+//! decoder reads, gathers each tile's tile-parts, decodes every tile with
+//! [`tcd::decode_tile`] and places it in the image.
 //!
-//! What is read: one tile in one tile-part; the reversible 5/3 transform
-//! without quantization, with or without the reversible colour transform, or
-//! the irreversible 9/7 transform with derived or expounded scalar
-//! quantization, with or without the irreversible colour transform; LRCP
-//! progression, default precincts, no SOP or EPH markers, no code-block
-//! style flags, components without sub-sampling and an image without
-//! offsets. Anything else T.800 allows is refused with
+//! What is read: any number of tiles, each in any number of tile-parts,
+//! with COD and QCD in the main header or in a tile's first tile-part
+//! header; the reversible 5/3 transform without quantization, with or without
+//! the reversible colour transform, or the irreversible 9/7 transform with
+//! derived or expounded scalar quantization, with or without the irreversible
+//! colour transform; all five progression orders, any precinct sizes, SOP and
+//! EPH markers, any number of layers and every code-block style flag of
+//! Part 1; components without sub-sampling and an image without offsets.
+//! Anything else T.800 allows is refused with
 //! [`Jp2Error::UnsupportedFeature`]; what it does not allow, such as a
 //! quantization style the transform does not take, is
 //! [`Jp2Error::InvalidData`].
@@ -18,7 +21,10 @@ use crate::error::{Jp2Error, Result};
 use crate::marker::*;
 use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
-use crate::tcd::{self, TcdComponent, TileCoding, TileComponent};
+use crate::t1::CblkStyle;
+use crate::t2::PacketSyntax;
+use crate::tcd::{self, Rect, TcdComponent, TileCoding, TileComponent, DEFAULT_PRECINCT_EXP};
+use crate::types::ProgOrder;
 
 /// J2K codestream header information (parsed from SIZ + COD + QCD).
 #[derive(Debug, Clone)]
@@ -35,98 +41,188 @@ const MAX_PRECISION: u32 = 30;
 /// # Returns
 /// A tuple of (per-component samples, component info).
 pub fn j2k_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
+    j2k_decode_with_reduce(data, 0)
+}
+
+/// Decode a J2K codestream at a reduced resolution: the finest `reduce`
+/// resolution levels of every tile-component are discarded, and each
+/// component is the image of its resolution `NL − reduce`, of size
+/// `ceil(width / 2^reduce)` × `ceil(height / 2^reduce)` on its grid.
+///
+/// # Errors
+/// `InvalidData` when `reduce` exceeds the decomposition levels of a tile.
+pub fn j2k_decode_with_reduce(
+    data: &[u8],
+    reduce: u32,
+) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
     let mut reader = SliceReader::new(data);
     let (header, others, stop) = read_main_header(&mut reader)?;
     check_main_header(&header, &others)?;
-    let step_sizes = step_sizes(&header.qcd, u32::from(header.cod.num_decomp))?;
+    let main_coding = tile_coding(&header.cod, &header.qcd)?;
     if stop != SOT {
         return Err(Jp2Error::InvalidData(
             "codestream has no tile-part".to_string(),
         ));
     }
 
-    let body = read_tile_part(data, &mut reader)?;
-
     let siz = &header.siz;
-    let tx0 = siz.tile_x_offset.max(siz.x_offset);
-    let ty0 = siz.tile_y_offset.max(siz.y_offset);
-    let tx1 = siz
-        .tile_x_offset
-        .saturating_add(siz.tile_width)
-        .min(siz.width);
-    let ty1 = siz
-        .tile_y_offset
-        .saturating_add(siz.tile_height)
-        .min(siz.height);
+    let (across, down) = tile_grid(siz);
+    let tiles = read_tile_parts(data, &mut reader, across * down)?;
 
-    let components: Vec<TileComponent> = siz
+    let image_rect = Rect {
+        x0: siz.x_offset,
+        y0: siz.y_offset,
+        x1: siz.width,
+        y1: siz.height,
+    };
+    let origins: Vec<Rect> = siz
         .comps
         .iter()
-        .map(|c| {
-            let (dx, dy) = (u32::from(c.dx), u32::from(c.dy));
-            TileComponent {
-                x0: tx0.div_ceil(dx),
-                y0: ty0.div_ceil(dy),
-                x1: tx1.div_ceil(dx),
-                y1: ty1.div_ceil(dy),
-                precision: c.bit_depth(),
-                signed: c.is_signed(),
-            }
-        })
+        .map(|c| reduced(component_rect(image_rect, c), reduce))
         .collect();
-
-    let coding = TileCoding {
-        num_decomp: u32::from(header.cod.num_decomp),
-        cblk_w_exp: u32::from(header.cod.cblk_width_exp) + 2,
-        cblk_h_exp: u32::from(header.cod.cblk_height_exp) + 2,
-        num_layers: u32::from(header.cod.num_layers),
-        reversible: header.cod.transform == 1,
-        use_mct: header.cod.mct == 1,
-        guard_bits: u32::from(header.qcd.quant_style >> 5),
-        step_sizes,
-    };
-
-    let samples = tcd::decode_tile(body, &components, &coding)?;
-
-    let info = components
+    let info: Vec<TcdComponent> = siz
+        .comps
         .iter()
-        .zip(&siz.comps)
-        .map(|(c, s)| TcdComponent {
-            width: c.width(),
-            height: c.height(),
-            precision: c.precision,
-            signed: c.signed,
-            dx: u32::from(s.dx),
-            dy: u32::from(s.dy),
+        .zip(&origins)
+        .map(|(c, rect)| TcdComponent {
+            width: rect.x1 - rect.x0,
+            height: rect.y1 - rect.y0,
+            precision: c.bit_depth(),
+            signed: c.is_signed(),
+            dx: u32::from(c.dx),
+            dy: u32::from(c.dy),
         })
         .collect();
+    let mut samples = info
+        .iter()
+        .map(|c| {
+            (c.width as usize)
+                .checked_mul(c.height as usize)
+                .map(|len| vec![0i32; len])
+                .ok_or_else(|| Jp2Error::InvalidData("component too large".to_string()))
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    for (index, tile) in tiles.iter().enumerate() {
+        let rect = tile_rect(siz, index as u32);
+        let components: Vec<TileComponent> = siz
+            .comps
+            .iter()
+            .map(|c| {
+                let r = component_rect(rect, c);
+                TileComponent {
+                    x0: r.x0,
+                    y0: r.y0,
+                    x1: r.x1,
+                    y1: r.y1,
+                    precision: c.bit_depth(),
+                    signed: c.is_signed(),
+                    dx: u32::from(c.dx),
+                    dy: u32::from(c.dy),
+                }
+            })
+            .collect();
+        let coding = match (&tile.cod, &tile.qcd) {
+            (None, None) => main_coding.clone(),
+            (cod, qcd) => tile_coding(
+                cod.as_ref().unwrap_or(&header.cod),
+                qcd.as_ref().unwrap_or(&header.qcd),
+            )?,
+        };
+        let decoded = tcd::decode_tile(&tile.body, rect, &components, &coding, reduce)?;
+
+        for (((comp, origin), out), image) in components
+            .iter()
+            .zip(&origins)
+            .zip(decoded)
+            .zip(samples.iter_mut())
+        {
+            let place = reduced(comp.rect(), reduce);
+            let stride = (origin.x1 - origin.x0) as usize;
+            let width = (place.x1 - place.x0) as usize;
+            for (row, chunk) in out.chunks(width.max(1)).enumerate() {
+                let y = (place.y0 - origin.y0) as usize + row;
+                let start = y * stride + (place.x0 - origin.x0) as usize;
+                image[start..start + chunk.len()].copy_from_slice(chunk);
+            }
+        }
+    }
 
     Ok((samples, info))
-}
-
-/// Decode a J2K codestream at a reduced resolution.
-///
-/// Only `reduce == 0` is decoded; reduced-resolution decoding of standard
-/// codestreams is not implemented yet.
-///
-/// # Errors
-/// `UnsupportedFeature` for `reduce > 0`.
-pub fn j2k_decode_with_reduce(
-    data: &[u8],
-    reduce: u32,
-) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
-    if reduce > 0 {
-        return Err(Jp2Error::UnsupportedFeature(
-            "decoding at a reduced resolution".to_string(),
-        ));
-    }
-    j2k_decode(data)
 }
 
 /// Read just the J2K header (SIZ + COD + QCD) without decoding tile data.
 pub fn j2k_read_header(data: &[u8]) -> Result<J2kHeader> {
     let mut reader = SliceReader::new(data);
     read_main_header(&mut reader).map(|(header, _, _)| header)
+}
+
+fn tile_grid(siz: &SizMarker) -> (u32, u32) {
+    (
+        (siz.width - siz.tile_x_offset).div_ceil(siz.tile_width),
+        (siz.height - siz.tile_y_offset).div_ceil(siz.tile_height),
+    )
+}
+
+fn tile_rect(siz: &SizMarker, index: u32) -> Rect {
+    let (across, _) = tile_grid(siz);
+    let (p, q) = (index % across, index / across);
+    let edge = |offset: u32, size: u32, n: u32| {
+        (u64::from(offset) + u64::from(size) * u64::from(n)).min(u64::from(u32::MAX)) as u32
+    };
+    Rect {
+        x0: edge(siz.tile_x_offset, siz.tile_width, p).max(siz.x_offset),
+        y0: edge(siz.tile_y_offset, siz.tile_height, q).max(siz.y_offset),
+        x1: edge(siz.tile_x_offset, siz.tile_width, p + 1).min(siz.width),
+        y1: edge(siz.tile_y_offset, siz.tile_height, q + 1).min(siz.height),
+    }
+}
+
+fn component_rect(rect: Rect, comp: &SizComp) -> Rect {
+    let (dx, dy) = (u32::from(comp.dx), u32::from(comp.dy));
+    Rect {
+        x0: rect.x0.div_ceil(dx),
+        y0: rect.y0.div_ceil(dy),
+        x1: rect.x1.div_ceil(dx),
+        y1: rect.y1.div_ceil(dy),
+    }
+}
+
+fn reduced(rect: Rect, reduce: u32) -> Rect {
+    tcd::resolution_rect(rect, reduce, 0)
+}
+
+fn tile_coding(cod: &CodMarker, qcd: &QcdMarker) -> Result<TileCoding> {
+    check_cod(cod)?;
+    check_quantization(cod, qcd)?;
+    let num_decomp = u32::from(cod.num_decomp);
+    let precinct_exps = if cod.coding_style & 0x01 != 0 {
+        cod.precinct_sizes
+            .iter()
+            .map(|&b| (u32::from(b & 0x0F), u32::from(b >> 4)))
+            .collect()
+    } else {
+        vec![(DEFAULT_PRECINCT_EXP, DEFAULT_PRECINCT_EXP); num_decomp as usize + 1]
+    };
+    Ok(TileCoding {
+        num_decomp,
+        cblk_w_exp: u32::from(cod.cblk_width_exp) + 2,
+        cblk_h_exp: u32::from(cod.cblk_height_exp) + 2,
+        num_layers: u32::from(cod.num_layers),
+        prog_order: ProgOrder::from_u8(cod.prog_order).ok_or_else(|| {
+            Jp2Error::InvalidData(format!("COD: progression order {}", cod.prog_order))
+        })?,
+        precinct_exps,
+        packet_syntax: PacketSyntax {
+            sop: cod.coding_style & 0x02 != 0,
+            eph: cod.coding_style & 0x04 != 0,
+            cblk_style: CblkStyle::from_bits_truncate(cod.cblk_style),
+        },
+        reversible: cod.transform == 1,
+        use_mct: cod.mct == 1,
+        guard_bits: u32::from(qcd.quant_style >> 5),
+        step_sizes: step_sizes(qcd, num_decomp)?,
+    })
 }
 
 fn step_sizes(qcd: &QcdMarker, num_decomp: u32) -> Result<Vec<StepSize>> {
@@ -247,11 +343,10 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
     if siz.x_offset != 0 || siz.y_offset != 0 {
         return Err(unsupported("image offset"));
     }
-    let tiles_across = (siz.width - siz.tile_x_offset).div_ceil(siz.tile_width);
-    let tiles_down = (siz.height - siz.tile_y_offset).div_ceil(siz.tile_height);
-    if tiles_across != 1 || tiles_down != 1 {
-        return Err(unsupported(format!(
-            "{tiles_across}x{tiles_down} tiles; one tile is decoded"
+    let (across, down) = tile_grid(siz);
+    if u64::from(across) * u64::from(down) > 65_535 {
+        return Err(Jp2Error::InvalidData(format!(
+            "SIZ: {across}x{down} tiles, more than a tile index can name"
         )));
     }
     for (i, c) in siz.comps.iter().enumerate() {
@@ -276,31 +371,21 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
         }
     }
 
-    let cod = &header.cod;
-    if cod.coding_style & 0x01 != 0 {
-        return Err(unsupported("precinct sizes other than the default"));
-    }
-    if cod.coding_style & 0x02 != 0 {
-        return Err(unsupported("SOP markers"));
-    }
-    if cod.coding_style & 0x04 != 0 {
-        return Err(unsupported("EPH markers"));
-    }
+    Ok(())
+}
+
+fn check_cod(cod: &CodMarker) -> Result<()> {
     if cod.coding_style & !0x07 != 0 {
         return Err(unsupported(format!(
             "coding style 0x{:02X}",
             cod.coding_style
         )));
     }
-    match cod.prog_order {
-        0 => {}
-        1..=4 => {
-            return Err(unsupported(format!(
-                "progression order {}; LRCP is decoded",
-                cod.prog_order
-            )))
-        }
-        p => return Err(Jp2Error::InvalidData(format!("COD: progression order {p}"))),
+    if cod.prog_order > 4 {
+        return Err(Jp2Error::InvalidData(format!(
+            "COD: progression order {}",
+            cod.prog_order
+        )));
     }
     if cod.num_layers == 0 {
         return Err(Jp2Error::InvalidData("COD: zero layers".to_string()));
@@ -326,77 +411,145 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
             cod.cblk_width_exp, cod.cblk_height_exp
         )));
     }
-    if cod.cblk_style != 0 {
+    if cod.cblk_style & 0xC0 != 0 {
         return Err(unsupported(format!(
-            "code-block style 0x{:02X}",
+            "code-block style 0x{:02X}, outside ITU-T T.800",
             cod.cblk_style
         )));
     }
-    let style = header.qcd.quant_style & 0x1F;
+    if let Some(r) = cod
+        .precinct_sizes
+        .iter()
+        .skip(1)
+        .position(|&b| b & 0x0F == 0 || b >> 4 == 0)
+    {
+        return Err(Jp2Error::InvalidData(format!(
+            "COD: a precinct exponent of 0 at resolution {}",
+            r + 1
+        )));
+    }
+    if cod.transform > 1 {
+        return Err(Jp2Error::InvalidData(format!(
+            "COD: wavelet transform {}",
+            cod.transform
+        )));
+    }
+    Ok(())
+}
+
+fn check_quantization(cod: &CodMarker, qcd: &QcdMarker) -> Result<()> {
+    let style = qcd.quant_style & 0x1F;
     let transform = match (cod.transform, style) {
         (1, 0) | (0, 1) | (0, 2) => return Ok(()),
         (1, _) => "reversible",
-        (0, _) => "irreversible 9/7",
-        (t, _) => return Err(Jp2Error::InvalidData(format!("COD: wavelet transform {t}"))),
+        _ => "irreversible 9/7",
     };
     Err(Jp2Error::InvalidData(format!(
         "QCD: quantization style {style} with the {transform} transform"
     )))
 }
 
-fn read_tile_part<'a>(data: &'a [u8], reader: &mut SliceReader) -> Result<&'a [u8]> {
-    let sot_start = reader.tell() - 2;
-    let sot = read_sot(reader)?;
-    if sot.tile_index != 0 {
-        return Err(Jp2Error::InvalidData(format!(
-            "SOT: tile {} in a codestream of one tile",
-            sot.tile_index
-        )));
-    }
-    if sot.tile_part_no != 0 || sot.num_tile_parts > 1 {
-        return Err(unsupported("a tile in more than one tile-part"));
-    }
+struct TileData {
+    cod: Option<CodMarker>,
+    qcd: Option<QcdMarker>,
+    body: Vec<u8>,
+    parts: u32,
+}
+
+fn read_tile_parts(data: &[u8], reader: &mut SliceReader, num_tiles: u32) -> Result<Vec<TileData>> {
+    let mut tiles: Vec<TileData> = (0..num_tiles)
+        .map(|_| TileData {
+            cod: None,
+            qcd: None,
+            body: Vec::new(),
+            parts: 0,
+        })
+        .collect();
 
     loop {
-        let marker = read_marker(reader)?;
-        match marker {
-            SOD => break,
-            PLT | COM => skip_segment(reader)?,
-            COD | COC | QCD | QCC | RGN | POC | PPT => {
-                return Err(unsupported(format!(
-                    "marker 0x{marker:04X} in a tile-part header"
-                )))
-            }
-            _ => {
-                return Err(Jp2Error::InvalidData(format!(
-                    "marker 0x{marker:04X} in a tile-part header"
-                )))
+        let sot_start = reader.tell() - 2;
+        let sot = read_sot(reader)?;
+        let tile = tiles.get_mut(usize::from(sot.tile_index)).ok_or_else(|| {
+            Jp2Error::InvalidData(format!(
+                "SOT: tile {} of a grid of {num_tiles}",
+                sot.tile_index
+            ))
+        })?;
+        if u32::from(sot.tile_part_no) != tile.parts {
+            return Err(Jp2Error::InvalidData(format!(
+                "SOT: tile-part {} of tile {} where tile-part {} is next",
+                sot.tile_part_no, sot.tile_index, tile.parts
+            )));
+        }
+        if sot.num_tile_parts != 0 && sot.tile_part_no >= sot.num_tile_parts {
+            return Err(Jp2Error::InvalidData(format!(
+                "SOT: tile-part {} of a tile in {}",
+                sot.tile_part_no, sot.num_tile_parts
+            )));
+        }
+        let first = tile.parts == 0;
+        tile.parts += 1;
+
+        loop {
+            let marker = read_marker(reader)?;
+            match marker {
+                SOD => break,
+                PLT | COM => skip_segment(reader)?,
+                COD | QCD | COC | QCC | RGN if !first => {
+                    return Err(Jp2Error::InvalidData(format!(
+                        "marker 0x{marker:04X} in a tile-part header other than the first"
+                    )))
+                }
+                COD if tile.cod.is_none() => tile.cod = Some(read_cod(reader)?),
+                QCD if tile.qcd.is_none() => tile.qcd = Some(read_qcd(reader)?),
+                COD | QCD => {
+                    return Err(Jp2Error::InvalidData(format!(
+                        "a second marker 0x{marker:04X} in a tile-part header"
+                    )))
+                }
+                COC | QCC | RGN | POC | PPT => {
+                    return Err(unsupported(format!(
+                        "marker 0x{marker:04X} in a tile-part header"
+                    )))
+                }
+                _ => {
+                    return Err(Jp2Error::InvalidData(format!(
+                        "marker 0x{marker:04X} in a tile-part header"
+                    )))
+                }
             }
         }
-    }
-    let body_start = reader.tell();
+        let body_start = reader.tell();
 
-    let end = if sot.tile_part_len == 0 {
-        if data.ends_with(&EOC.to_be_bytes()) {
-            data.len() - 2
+        let end = if sot.tile_part_len == 0 {
+            if data.ends_with(&EOC.to_be_bytes()) {
+                data.len() - 2
+            } else {
+                data.len()
+            }
         } else {
-            data.len()
-        }
-    } else {
-        sot_start
-            .checked_add(sot.tile_part_len as usize)
-            .filter(|&end| end >= body_start && end <= data.len())
-            .ok_or_else(|| {
-                Jp2Error::InvalidData(format!(
-                    "SOT: tile-part length {} does not fit the codestream",
-                    sot.tile_part_len
-                ))
-            })?
-    };
+            sot_start
+                .checked_add(sot.tile_part_len as usize)
+                .filter(|&end| end >= body_start && end <= data.len())
+                .ok_or_else(|| {
+                    Jp2Error::InvalidData(format!(
+                        "SOT: tile-part length {} does not fit the codestream",
+                        sot.tile_part_len
+                    ))
+                })?
+        };
+        tile.body.extend_from_slice(&data[body_start..end]);
 
-    if data.get(end..end + 2) == Some(&SOT.to_be_bytes()[..]) {
-        return Err(unsupported("a tile in more than one tile-part"));
+        reader.seek(end)?;
+        if sot.tile_part_len == 0 || reader.remaining() < 2 || read_marker(reader)? != SOT {
+            break;
+        }
     }
 
-    Ok(&data[body_start..end])
+    if let Some(missing) = tiles.iter().position(|t| t.parts == 0) {
+        return Err(Jp2Error::InvalidData(format!(
+            "tile {missing} has no tile-part"
+        )));
+    }
+    Ok(tiles)
 }

@@ -7,15 +7,17 @@ Pure Rust JPEG 2000 (JP2/J2K) decoder, growing toward a full Part 1 codec.
 `decode` reads standard JPEG 2000 Part 1 codestreams (ITU-T T.800) when the
 codestream is:
 
-- a single tile in a single tile-part,
+- in any number of tiles and tile-parts, with COD and QCD in the main header
+  or in a tile's first tile-part header,
 - reversible (the 5/3 wavelet transform, with or without the reversible
   colour transform), returned exactly, or irreversible (the 9/7 wavelet
   transform with derived or expounded scalar quantization, with or without
   the irreversible colour transform), reconstructed as T.800 defines it
   (on the 8-bit reference fixtures, within 1 of OpenJPEG's output at every
   sample),
-- in LRCP progression with default precincts,
-- without SOP or EPH markers and without code-block style flags,
+- in any of the five progression orders, with any precinct sizes, any
+  number of quality layers, SOP and EPH markers, and any code-block style
+  flag of Part 1,
 - without sub-sampled components or image offsets,
 - of at most 30-bit samples, with no code-block needing more than 30
   bit-planes (samples near 30 bits can need more, and are refused),
@@ -24,9 +26,12 @@ as raw J2K or wrapped in JP2. Any other codestream, and a JP2 file with a
 palette, component mapping or channel definition, is refused with
 `Jp2Error::UnsupportedFeature`, never decoded into a wrong image. The JP2
 colour specification is neither applied nor reported: samples come back as
-the codestream holds them, so an sYCC file returns Y, Cb and Cr. Several
-tiles, other progressions and precincts, reduced-resolution decoding,
-sub-sampling and offsets are still to come.
+the codestream holds them, so an sYCC file returns Y, Cb and Cr.
+Progression order changes (POC), sub-sampling and offsets are still to come.
+
+`decode_with_reduce` discards the finest resolution levels and returns the
+lower-resolution image, equal to OpenJPEG's `opj_decompress -r` output on the
+reference fixtures.
 
 `encode` returns `Jp2Error::UnsupportedFeature` until a conforming encoder
 exists: the encoder of 0.1.x wrote a tile body that no other decoder reads.
@@ -61,7 +66,7 @@ println!("{}x{}, {} components", decoded.width, decoded.height, decoded.componen
 // Decode (auto-detects JP2 vs J2K)
 justjp2::decode(data: &[u8]) -> Result<Image>
 
-// Decode at reduced resolution (only reduce = 0 for now)
+// Decode at reduced resolution: each side divided by 2^reduce, rounding up
 justjp2::decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image>
 
 // Decode a specific region

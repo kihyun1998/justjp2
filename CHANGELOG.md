@@ -13,9 +13,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   as T.800 packets (tag trees, `Lblock` lengths, the pass-count code of
   Table B.4, quality layers), code-blocks are placed by tile-component,
   resolution, sub-band and precinct coordinates, and the block coder follows
-  the stripe scan and contexts of Annex D. Single-tile, single-tile-part,
-  reversible (5/3, RCT), LRCP, default-precinct codestreams decode exactly,
-  as J2K or JP2.
+  the stripe scan and contexts of Annex D. Reversible (5/3, RCT)
+  codestreams decode exactly, as J2K or JP2.
+- `decode` reads several tiles and several tile-parts per tile, COD and QCD
+  in a tile's first tile-part header, all five progression orders (B.12.1),
+  precinct sizes, SOP and EPH markers, and every code-block style flag of
+  Part 1: selective arithmetic coding bypass, context reset, termination on
+  each pass with one length per codeword segment (B.10.7.2), vertically
+  causal contexts, predictable termination and segmentation symbols.
+- `decode_with_reduce` returns the image at a reduced resolution, for J2K
+  and JP2, equal to OpenJPEG's on the reference fixtures; a `reduce` above a
+  tile's decomposition levels is `Jp2Error::InvalidData`.
+- `pi::PiIterator`, `PiImage` and `PiParams` are replaced by
+  `pi::packet_order`, which takes each resolution's position and precinct
+  exponents, as the position-led orders need.
+- `t2::read_packet` takes a `t2::PacketSyntax` (SOP, EPH, code-block style),
+  and `t2::CodeBlock` records its codeword segments.
+- `t1::T1::decode_cblk` and `decode_cblk_doubled` take the length of each
+  codeword segment instead of per-pass byte offsets; `t1::CblkStyle` gains
+  `terminates_after` and `is_raw`.
+- `tcd::decode_tile` takes the tile's rectangle and a `reduce`;
+  `tcd::TileCoding` carries the progression order, the precinct exponents and
+  a `t2::PacketSyntax`; `tcd::TileComponent` carries the sub-sampling
+  factors.
+- `marker::CodMarker` keeps the precinct sizes (`precinct_sizes`).
+- `jp2::jp2_codestream` returns the codestream of a JP2 file, and
+  `jp2::jp2_decode_with_reduce` decodes a JP2 file at a reduced resolution;
+  `jp2::jp2_decode` and `decode_with_reduce` both go through it.
 - `decode` reads irreversible codestreams: the QCD step sizes, expounded or
   derived (T.800 E-3 to E-5), are applied to each sub-band with the
   reconstruction r = 1/2 (E-6) between the block decoder and the inverse
@@ -39,11 +63,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `quantize::nominal_range` and `quantize::derive_step_sizes` are added.
 - `tcd::TileCoding` carries `reversible` and one `quantize::StepSize` per
   sub-band (`step_sizes`) instead of `exponents`.
-- `decode` refuses what it does not read yet (several tiles or tile-parts, other progression orders, precinct sizes,
-  SOP/EPH, code-block style flags, sub-sampling, image offsets, COC, QCC,
-  RGN, POC and PPM/PPT markers, and a JP2 palette, component mapping or
-  channel definition box) with `Jp2Error::UnsupportedFeature`.
-- `decode_with_reduce` with `reduce > 0` returns `Jp2Error::UnsupportedFeature`.
+- `decode` refuses what it does not read yet (sub-sampling, image offsets,
+  COC, QCC, RGN, POC and PPM/PPT markers, code-block style bits outside
+  T.800, and a JP2 palette, component mapping or channel definition box)
+  with `Jp2Error::UnsupportedFeature`.
 - `encode` returns `Jp2Error::UnsupportedFeature` until a conforming encoder
   exists.
 
@@ -55,6 +78,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   coordinate parity of T.800 Annex F, and runs rows before columns.
 - Sign, magnitude-refinement and HH zero-coding contexts follow Tables D.1,
   D.3 and D.4.
+- A terminated codeword segment keeps the contexts, in the block decoder
+  and encoder (T.800 D.4); both reset them at each termination before.
 
 ### Removed
 

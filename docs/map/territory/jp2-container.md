@@ -9,12 +9,12 @@ The JP2 file format: the box structure that wraps a J2K codestream (signature, f
 ## Design model
 Read from the source and run, 2026-12-02.
 - There is no JP2 writer. The box writers in `jp2_box.rs` remain, used by tests.
-- Reading: `jp2_decode` requires JP then FTYP first, walks the remaining boxes, parses IHDR and COLR, refuses PCLR, CMAP and CDEF with `UnsupportedFeature` naming the box, skips any other sub-box, takes the first JP2C and stops. The parsed IHDR and COLR are discarded (`_ihdr`, `_colr`): every decoded value comes from the codestream.
+- Reading: `jp2_codestream` requires JP then FTYP first, walks the remaining boxes, parses IHDR and COLR, refuses PCLR, CMAP and CDEF with `UnsupportedFeature` naming the box, skips any other sub-box, takes the first JP2C and stops, returning its contents. `jp2_decode_with_reduce` hands them to the J2K decoder with a `reduce`; `jp2_decode` is it with `reduce` 0, and `lib::decode_with_reduce` calls it for a JP2 file, so JP2 decoding has one path. The parsed IHDR and COLR are discarded (`_ihdr`, `_colr`): every decoded value comes from the codestream.
 - Box headers support the 16-byte extended length and length 0 (to end of file) on read; `write_box_header` truncates the total to 32 bits.
 - Input bound: box lengths come from the file and bound nothing; a length past the end is caught by `SliceReader`, a length below the header size is not (see [error-model](error-model.md)).
 
 ## Code
-- `src/jp2.rs — jp2_decode`
+- `src/jp2.rs — jp2_decode`, `jp2_decode_with_reduce`, `jp2_codestream`
 - `src/jp2_box.rs — read_box_header`, `write_box_header`, `write_box_header_xl`, `IhdrBox`, `read_ihdr`, `write_ihdr`, `ColrBox`, `read_colr`, `write_colr`, the `JP2_*` and `CS_*` constants
 - Tests: `tests/phase10_jp2.rs`
 
@@ -33,4 +33,3 @@ Read from the source and run, 2026-12-02.
 ## Known holes / open
 - Colour information is not surfaced: a decoded `Image` has no colour space, and an ICC profile read by `read_colr` is dropped. `types.rs — ColorSpace` exists and nothing uses it (grep, 2026-12-02). So a file whose COLR says sYCC returns its Y, Cb and Cr samples, where OpenJPEG's decoder converts them to RGB; `opj_compress` writes sYCC for an RGB image coded with `-mct 0` (measured at #3's review, 2026-12-02). Whether to refuse such files, as palettes are, is not decided.
 - Palette (`PCLR`), component mapping (`CMAP`) and channel definition (`CDEF`) are refused, not applied; resolution (`RES`) has a constant only. The roadmap's Step 10.2 listed them as part of the JP2 codec; no issue names them.
-- `jp2_decode` has no reduce parameter (see [reduced-resolution-decoding](reduced-resolution-decoding.md)).

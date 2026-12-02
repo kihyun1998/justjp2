@@ -8,12 +8,14 @@
 //! (the `Lblock` mechanism of B.10.7.1). The body follows: those bytes, block
 //! after block in header order.
 //!
-//! Only a single codeword segment per code-block contribution is read, which is
-//! what a code-block style without termination on every pass and without the
-//! arithmetic coding bypass produces; SOP and EPH markers are not read.
+//! Where the code-block style terminates passes inside a contribution, one
+//! length is read per codeword segment (B.10.7.2). An SOP marker segment may
+//! precede a packet and an EPH marker follow its header, as COD allows (A.8).
 
 use crate::bio::BioReader;
 use crate::error::{Jp2Error, Result};
+use crate::marker::{EPH, SOP};
+use crate::t1::CblkStyle;
 use crate::tgt::TgtTree;
 
 const MAX_ZERO_BITPLANES: i32 = 37;
@@ -31,6 +33,9 @@ pub struct CodeBlock {
     pub num_passes: u32,
     /// The block's codeword bytes received so far, over all layers.
     pub data: Vec<u8>,
+    /// The byte length of each codeword segment in `data`, in order; a
+    /// segment left open by one packet goes on in the next.
+    pub segments: Vec<usize>,
 }
 
 impl Default for CodeBlock {
@@ -41,6 +46,7 @@ impl Default for CodeBlock {
             lblock: 3,
             num_passes: 0,
             data: Vec::new(),
+            segments: Vec::new(),
         }
     }
 }
@@ -72,6 +78,27 @@ impl PrecinctBand {
     }
 }
 
+/// What COD says about the syntax of every packet of a tile.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PacketSyntax {
+    /// Scod bit 1: an SOP marker segment may precede each packet.
+    pub sop: bool,
+    /// Scod bit 2: an EPH marker follows each packet header.
+    pub eph: bool,
+    /// The code-block style, which decides where codeword segments end.
+    pub cblk_style: CblkStyle,
+}
+
+impl Default for PacketSyntax {
+    fn default() -> Self {
+        Self {
+            sop: false,
+            eph: false,
+            cblk_style: CblkStyle::empty(),
+        }
+    }
+}
+
 /// Read one packet of layer `layer` from the start of `data`, adding what it
 /// carries to `bands`: the precinct's sub-bands in packet order (LL alone at
 /// resolution 0; HL, LH, HH above it).
@@ -80,10 +107,26 @@ impl PrecinctBand {
 ///
 /// # Errors
 /// `OutOfBounds` when the header runs past `data`; `InvalidData` when a body
-/// does, or when a header field is outside what T.800 allows.
-pub fn read_packet(data: &[u8], layer: u32, bands: &mut [PrecinctBand]) -> Result<usize> {
-    let mut bio = BioReader::new(data);
-    let mut lengths: Vec<(usize, usize, u32)> = Vec::new();
+/// does, when a required EPH marker is missing, or when a header field is
+/// outside what T.800 allows.
+pub fn read_packet(
+    data: &[u8],
+    layer: u32,
+    bands: &mut [PrecinctBand],
+    syntax: PacketSyntax,
+) -> Result<usize> {
+    let start = if syntax.sop && data.starts_with(&SOP.to_be_bytes()) {
+        if data.get(2..4) != Some(&[0, 4][..]) || data.len() < 6 {
+            return Err(Jp2Error::InvalidData(
+                "SOP marker segment is not 6 bytes".to_string(),
+            ));
+        }
+        6
+    } else {
+        0
+    };
+    let mut bio = BioReader::new(&data[start..]);
+    let mut pieces: Vec<(usize, usize, u32, bool)> = Vec::new();
 
     if bio.read(1)? == 1 {
         let threshold = i32::try_from(layer)
@@ -116,24 +159,43 @@ pub fn read_packet(data: &[u8], layer: u32, bands: &mut [PrecinctBand]) -> Resul
                     while bio.read(1)? == 1 {
                         block.lblock = block.lblock.saturating_add(1);
                     }
-                    let bits = block.lblock.saturating_add(31 - passes.leading_zeros());
-                    if bits > 32 {
-                        return Err(Jp2Error::InvalidData(format!(
-                            "code-block length field of {bits} bits"
-                        )));
-                    }
-                    let length = bio.read(bits)?;
 
-                    block.num_passes = block.num_passes.saturating_add(passes);
-                    lengths.push((band_index, index, length));
+                    let first = block.num_passes;
+                    let end = first.saturating_add(passes);
+                    let mut open = first > 0 && !syntax.cblk_style.terminates_after(first - 1);
+                    let mut segment_start = first;
+                    for pass in first..end {
+                        if pass + 1 < end && !syntax.cblk_style.terminates_after(pass) {
+                            continue;
+                        }
+                        let count = pass + 1 - segment_start;
+                        let bits = block.lblock.saturating_add(31 - count.leading_zeros());
+                        if bits > 32 {
+                            return Err(Jp2Error::InvalidData(format!(
+                                "code-block length field of {bits} bits"
+                            )));
+                        }
+                        pieces.push((band_index, index, bio.read(bits)?, open));
+                        open = false;
+                        segment_start = pass + 1;
+                    }
+                    block.num_passes = end;
                 }
             }
         }
     }
     bio.inalign()?;
 
-    let mut pos = bio.numbytes();
-    for (band_index, index, length) in lengths {
+    let mut pos = start + bio.numbytes();
+    if syntax.eph {
+        if data.get(pos..pos + 2) != Some(&EPH.to_be_bytes()[..]) {
+            return Err(Jp2Error::InvalidData(
+                "packet header not followed by an EPH marker".to_string(),
+            ));
+        }
+        pos += 2;
+    }
+    for (band_index, index, length, open) in pieces {
         let end = pos
             .checked_add(length as usize)
             .filter(|&end| end <= data.len())
@@ -142,9 +204,12 @@ pub fn read_packet(data: &[u8], layer: u32, bands: &mut [PrecinctBand]) -> Resul
                     "code-block contribution of {length} bytes runs past the tile data"
                 ))
             })?;
-        bands[band_index].blocks[index]
-            .data
-            .extend_from_slice(&data[pos..end]);
+        let block = &mut bands[band_index].blocks[index];
+        block.data.extend_from_slice(&data[pos..end]);
+        match block.segments.last_mut() {
+            Some(last) if open => *last += length as usize,
+            _ => block.segments.push(length as usize),
+        }
         pos = end;
     }
     Ok(pos)

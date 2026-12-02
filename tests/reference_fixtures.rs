@@ -131,19 +131,21 @@ fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32, diffe
     }
 }
 
-fn assert_decodes_to(name: &str, reference: &str, bound: i32, differing_share: f64) {
-    let image =
-        justjp2::decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: decode failed: {e:?}"));
-    assert_matches(name, &image, &read_pnm(reference), bound, differing_share);
+fn assert_decodes_to(name: &str, reduce: u32, reference: &str, bound: i32, differing_share: f64) {
+    let image = justjp2::decode_with_reduce(&fixture(name), reduce)
+        .unwrap_or_else(|e| panic!("{name} at reduce {reduce}: decode failed: {e:?}"));
+    let label = format!("{name} at reduce {reduce}");
+    assert_matches(&label, &image, &read_pnm(reference), bound, differing_share);
 }
 
 fn assert_decodes_exactly(name: &str, reference: &str) {
-    assert_decodes_to(name, reference, EXACT, 0.0);
+    assert_decodes_to(name, 0, reference, EXACT, 0.0);
 }
 
 fn assert_decodes_within_the_bound(name: &str, reference: &str) {
     assert_decodes_to(
         name,
+        0,
         reference,
         IRREVERSIBLE_BOUND,
         IRREVERSIBLE_DIFFERING_SHARE,
@@ -159,6 +161,20 @@ fn reversible_references_equal_their_sources() {
         ("multi_res.pgm", "src_gray_61x45.pgm"),
         ("gray_layers.pgm", "src_gray_61x45.pgm"),
         ("rgb_layers.ppm", "src_rgb_29x23.ppm"),
+        ("rgb_rlcp.ppm", "src_rgb_29x23.ppm"),
+        ("rgb_rpcl.ppm", "src_rgb_29x23.ppm"),
+        ("rgb_pcrl.ppm", "src_rgb_29x23.ppm"),
+        ("rgb_cprl.ppm", "src_rgb_29x23.ppm"),
+        ("sop_eph.ppm", "src_rgb_29x23.ppm"),
+        ("tile_parts.pgm", "src_gray_61x45.pgm"),
+        ("tile_odd.pgm", "src_gray_61x45.pgm"),
+        ("style_1.pgm", "src_gray_61x45.pgm"),
+        ("style_2.pgm", "src_gray_61x45.pgm"),
+        ("style_4.pgm", "src_gray_61x45.pgm"),
+        ("style_8.pgm", "src_gray_61x45.pgm"),
+        ("style_16.pgm", "src_gray_61x45.pgm"),
+        ("style_32.pgm", "src_gray_61x45.pgm"),
+        ("style_63.pgm", "src_gray_61x45.pgm"),
     ] {
         let source_image = image_from_pnm(&read_pnm(source));
         assert_matches(reference, &source_image, &read_pnm(reference), EXACT, 0.0);
@@ -191,16 +207,6 @@ fn rgb_layers() {
 }
 
 #[test]
-fn unsupported_fixtures_are_refused() {
-    for name in ["multi_tile.j2k"] {
-        match justjp2::decode(&fixture(name)) {
-            Err(justjp2::Jp2Error::UnsupportedFeature(_)) => {}
-            other => panic!("{name}: expected UnsupportedFeature, got {other:?}"),
-        }
-    }
-}
-
-#[test]
 fn gray_lossy() {
     assert_decodes_within_the_bound("gray_lossy.j2k", "gray_lossy.pgm");
 }
@@ -211,7 +217,6 @@ fn rgb_lossy() {
 }
 
 #[test]
-#[ignore = "enabled by #5"]
 fn multi_tile() {
     assert_decodes_exactly("multi_tile.j2k", "multi_tile.pgm");
 }
@@ -219,4 +224,141 @@ fn multi_tile() {
 #[test]
 fn multi_res() {
     assert_decodes_exactly("multi_res.j2k", "multi_res.pgm");
+}
+
+#[test]
+fn progression_rlcp() {
+    assert_decodes_exactly("rgb_rlcp.j2k", "rgb_rlcp.ppm");
+}
+
+#[test]
+fn progression_rpcl() {
+    assert_decodes_exactly("rgb_rpcl.j2k", "rgb_rpcl.ppm");
+}
+
+#[test]
+fn progression_pcrl() {
+    assert_decodes_exactly("rgb_pcrl.j2k", "rgb_pcrl.ppm");
+}
+
+#[test]
+fn progression_cprl() {
+    assert_decodes_exactly("rgb_cprl.j2k", "rgb_cprl.ppm");
+}
+
+#[test]
+fn sop_and_eph_markers() {
+    assert_decodes_exactly("sop_eph.j2k", "sop_eph.ppm");
+}
+
+#[test]
+fn several_tile_parts_per_tile() {
+    assert_decodes_exactly("tile_parts.j2k", "tile_parts.pgm");
+}
+
+#[test]
+fn tiles_of_odd_size() {
+    assert_decodes_exactly("tile_odd.j2k", "tile_odd.pgm");
+}
+
+#[test]
+fn code_block_style_bypass() {
+    assert_decodes_exactly("style_1.j2k", "style_1.pgm");
+}
+
+#[test]
+fn code_block_style_reset() {
+    assert_decodes_exactly("style_2.j2k", "style_2.pgm");
+}
+
+#[test]
+fn code_block_style_termination_on_each_pass() {
+    assert_decodes_exactly("style_4.j2k", "style_4.pgm");
+}
+
+#[test]
+fn code_block_style_vertically_causal_context() {
+    assert_decodes_exactly("style_8.j2k", "style_8.pgm");
+}
+
+#[test]
+fn code_block_style_predictable_termination() {
+    assert_decodes_exactly("style_16.j2k", "style_16.pgm");
+}
+
+#[test]
+fn code_block_style_segmentation_symbols() {
+    assert_decodes_exactly("style_32.j2k", "style_32.pgm");
+}
+
+#[test]
+fn code_block_style_every_style_flag() {
+    assert_decodes_exactly("style_63.j2k", "style_63.pgm");
+}
+
+#[test]
+fn tile_part_headers_override_cod_and_qcd() {
+    assert_decodes_within_the_bound("tile_override.j2k", "tile_override.pgm");
+}
+
+#[test]
+fn irreversible_tiles() {
+    assert_decodes_within_the_bound("tile_lossy.j2k", "tile_lossy.pgm");
+}
+
+#[test]
+fn irreversible_tiles_of_odd_size() {
+    assert_decodes_within_the_bound("tile_odd_lossy.j2k", "tile_odd_lossy.pgm");
+}
+
+#[test]
+fn reduced_resolution_equals_the_reference() {
+    for (name, reduce, reference) in [
+        ("multi_res.j2k", 1, "multi_res_r1.pgm"),
+        ("multi_res.j2k", 3, "multi_res_r3.pgm"),
+        ("tile_odd.j2k", 1, "tile_odd_r1.pgm"),
+        ("tile_odd.j2k", 2, "tile_odd_r2.pgm"),
+        ("rgb_lossless.j2k", 1, "rgb_lossless_r1.ppm"),
+        ("gray_lossless.j2k", 1, "gray_lossless_r1.pgm"),
+        ("gray_lossless.jp2", 1, "gray_lossless_r1.pgm"),
+    ] {
+        assert_decodes_to(name, reduce, reference, EXACT, 0.0);
+    }
+}
+
+#[test]
+fn jp2_module_decodes_equal_the_reference() {
+    let data = fixture("gray_lossless.jp2");
+    for (decoded, reference) in [
+        (justjp2::jp2::jp2_decode(&data), "gray_lossless.pgm"),
+        (
+            justjp2::jp2::jp2_decode_with_reduce(&data, 1),
+            "gray_lossless_r1.pgm",
+        ),
+    ] {
+        let (samples, info) = decoded.unwrap();
+        let reference = read_pnm(reference);
+        assert_eq!(
+            (info.len(), info[0].width, info[0].height),
+            (1, reference.width, reference.height)
+        );
+        let expected: Vec<i32> = reference.samples.iter().map(|&s| i32::from(s)).collect();
+        assert_eq!(samples[0], expected);
+    }
+}
+
+#[test]
+fn irreversible_reduced_resolution_is_within_the_bound() {
+    for (name, reduce, reference) in [
+        ("rgb_lossy.j2k", 1, "rgb_lossy_r1.ppm"),
+        ("tile_lossy.j2k", 1, "tile_lossy_r1.pgm"),
+    ] {
+        assert_decodes_to(
+            name,
+            reduce,
+            reference,
+            IRREVERSIBLE_BOUND,
+            IRREVERSIBLE_DIFFERING_SHARE,
+        );
+    }
 }

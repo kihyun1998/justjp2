@@ -75,6 +75,10 @@ pub struct CodMarker {
     pub cblk_height_exp: u8, // SPcod: code-block height exponent offset
     pub cblk_style: u8,     // SPcod: code-block coding style
     pub transform: u8,      // SPcod: wavelet transform (0=9/7, 1=5/3)
+    /// SPcod precinct sizes (Table A.21), one byte per resolution level from
+    /// the NL·LL band up, PPx in the low four bits and PPy in the high four;
+    /// present when Scod bit 0 is set, empty otherwise.
+    pub precinct_sizes: Vec<u8>,
 }
 
 // ── QCD marker data ──
@@ -190,7 +194,18 @@ pub fn read_cod(reader: &mut SliceReader) -> Result<CodMarker> {
     let cblk_height_exp = reader.read_u8()?; // SPcod: cblk height exp
     let cblk_style = reader.read_u8()?;     // SPcod: cblk style
     let transform = reader.read_u8()?;      // SPcod: wavelet transform
-    reader.skip(length - 12)?;
+    let precinct_sizes = if coding_style & 0x01 != 0 {
+        let count = usize::from(num_decomp) + 1;
+        if length < 12 + count {
+            return Err(Jp2Error::InvalidData(format!(
+                "COD of {length} bytes cannot hold {count} precinct sizes"
+            )));
+        }
+        reader.read_bytes(count)?.to_vec()
+    } else {
+        Vec::new()
+    };
+    reader.skip(length - 12 - precinct_sizes.len())?;
 
     Ok(CodMarker {
         coding_style,
@@ -202,14 +217,14 @@ pub fn read_cod(reader: &mut SliceReader) -> Result<CodMarker> {
         cblk_height_exp,
         cblk_style,
         transform,
+        precinct_sizes,
     })
 }
 
 /// Write COD marker segment (marker code + length + payload).
 pub fn write_cod(writer: &mut VecWriter, cod: &CodMarker) {
     writer.write_u16_be(COD);
-    let length: u16 = 12; // Lcod (includes itself): 2 + 10 bytes payload
-    writer.write_u16_be(length);
+    writer.write_u16_be(12 + cod.precinct_sizes.len() as u16);
     writer.write_u8(cod.coding_style);
     writer.write_u8(cod.prog_order);
     writer.write_u16_be(cod.num_layers);
@@ -219,6 +234,9 @@ pub fn write_cod(writer: &mut VecWriter, cod: &CodMarker) {
     writer.write_u8(cod.cblk_height_exp);
     writer.write_u8(cod.cblk_style);
     writer.write_u8(cod.transform);
+    for &size in &cod.precinct_sizes {
+        writer.write_u8(size);
+    }
 }
 
 /// Read QCD marker segment (after marker code has been consumed).

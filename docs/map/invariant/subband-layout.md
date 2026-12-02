@@ -9,7 +9,7 @@ The tile decoder places each code-block by this layout, and the inverse wavelet 
 ## Territories it holds in
 - [wavelet-transform](../territory/wavelet-transform.md) — the level walk `forward_2d_at` / `inverse_2d_at` that both the 5/3 and the 9/7 2D functions go through, which calls `tcd::resolution_rect` per level, and the `[low | high]` packing of `interleave` and `deinterleave`, whose low count follows the origin's parity.
 - [tile-pipeline](../territory/tile-pipeline.md) — `tcd::resolution_rect`, `tcd::band_rect` and the `buf_x` / `buf_y` offsets `tcd::build_resolution` gives each band, read by the code-block placement and by `tcd::dequantize`; `tests/phase8_tcd.rs — low_and_high_bands_tile_each_resolution` checks the width identity above for origins 0 to 5.
-- [reduced-resolution-decoding](../territory/reduced-resolution-decoding.md) — not built; it would read resolution `NL − reduce` from the top-left.
+- [reduced-resolution-decoding](../territory/reduced-resolution-decoding.md) — `tcd::decode_tile` keeps resolution `NL − reduce`'s rectangle: the code-blocks of the kept resolutions are placed in a buffer of that size, with that width as the stride, by the same `buf_x` / `buf_y` offsets, which all lie inside it.
 
 ## What a violation looks like
 A lossless round trip that is exact for power-of-two sizes and wrong along the right and bottom edges for odd sizes, or a reduced-resolution image shifted by one sample. It reproduces with any width or height that is odd at some level.
@@ -20,4 +20,5 @@ A lossless round trip that is exact for power-of-two sizes and wrong along the r
 - With #4, 2026-12-02: the 9/7 transform dropped its `(w + 1) / 2` halving and goes through the same level walk and packing as the 5/3, so the transform holds one description of the layout for both filters. The tile decoder's dequantization walks the bands by the same `buf_x` / `buf_y` offsets and `band_rect` sizes as the code-block placement.
 
 ## Where it will recur
-If a function takes a tile-component rectangle and a level count and derives a band's size, offset or index, it is subject to this. Reduced-resolution decoding (#5) is the next place it will be written.
+If a function takes a tile-component rectangle and a level count and derives a band's size, offset or index, it is subject to this.
+- With #5, 2026-12-02: the reduced decode reuses the band offsets and runs the inverse transform on the reduced rectangle for `NL − reduce` levels; `tcd::resolution_rect` of that rectangle equals the full rectangle's at every kept level (ceiling division composes), and the reduced fixtures, odd tile origins among them, equal OpenJPEG's output.

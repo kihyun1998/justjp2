@@ -10,6 +10,25 @@ use crate::tcd::TcdComponent;
 
 /// Decode a JP2 file, returning per-component samples and component info.
 pub fn jp2_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
+    jp2_decode_with_reduce(data, 0)
+}
+
+/// Decode a JP2 file at a reduced resolution: its codestream, decoded as
+/// [`j2k::j2k_decode_with_reduce`] decodes it.
+///
+/// # Errors
+/// `InvalidData` when `reduce` exceeds the decomposition levels of a tile.
+pub fn jp2_decode_with_reduce(
+    data: &[u8],
+    reduce: u32,
+) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
+    j2k::j2k_decode_with_reduce(jp2_codestream(data)?, reduce)
+}
+
+/// The J2K codestream of a JP2 file: the contents of its first contiguous
+/// codestream box, after the signature, file type and header boxes are
+/// checked.
+pub fn jp2_codestream(data: &[u8]) -> Result<&[u8]> {
     let mut reader = SliceReader::new(data);
 
     // 1. Read and verify JP2 signature box
@@ -99,9 +118,6 @@ pub fn jp2_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
         }
     }
 
-    let codestream = j2k_codestream
-        .ok_or_else(|| Jp2Error::InvalidData("no JP2C (codestream) box found".to_string()))?;
-
-    // 5. Decode the J2K codestream
-    j2k::j2k_decode(codestream)
+    j2k_codestream
+        .ok_or_else(|| Jp2Error::InvalidData("no JP2C (codestream) box found".to_string()))
 }

@@ -168,6 +168,15 @@ impl MqcEncoder {
         self.buf[1..self.bp].to_vec()
     }
 
+    /// Start a new codeword segment in an empty buffer, keeping every
+    /// context's state (T.800 D.4: termination does not reset the contexts).
+    /// Call it after [`MqcEncoder::flush`] once the bytes have been taken.
+    pub fn restart_segment(&mut self) {
+        let ctxs = self.ctxs;
+        *self = Self::new();
+        self.ctxs = ctxs;
+    }
+
     /// 모든 컨텍스트를 기본 상태(state=0, mps=0)로 리셋
     pub fn resetstates(&mut self) {
         for ctx in &mut self.ctxs {
@@ -443,6 +452,24 @@ impl MqcDecoder {
             ctxs: [MqcContext::default(); MQC_NUMCTXS],
             cur_ctx: 0,
         }
+    }
+
+    /// Start decoding the codeword segment `data` with the arithmetic decoder
+    /// (INITDEC, T.800 C.3.5), keeping every context's state: a terminated
+    /// segment does not reset the contexts (D.4).
+    pub fn restart(&mut self, data: &[u8]) {
+        let ctxs = self.ctxs;
+        *self = Self::new(data);
+        self.ctxs = ctxs;
+    }
+
+    /// Start reading the codeword segment `data` as raw bits, for the passes
+    /// the selective arithmetic coding bypass leaves uncoded (T.800 D.6),
+    /// keeping every context's state.
+    pub fn restart_raw(&mut self, data: &[u8]) {
+        let ctxs = self.ctxs;
+        *self = Self::new_raw(data);
+        self.ctxs = ctxs;
     }
 
     /// 현재 컨텍스트 설정

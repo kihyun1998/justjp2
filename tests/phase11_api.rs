@@ -72,12 +72,14 @@ fn decode_rejects_unknown_data() {
 }
 
 #[test]
-fn reduced_resolution_is_unsupported() {
+fn reduced_resolution_sizes_round_up() {
     for name in ["gray_lossless.j2k", "gray_lossless.jp2"] {
-        match decode_with_reduce(&fixture(name), 1) {
-            Err(Jp2Error::UnsupportedFeature(_)) => {}
-            other => panic!("{name}: got {other:?}"),
-        }
+        let image = decode_with_reduce(&fixture(name), 1).unwrap();
+        assert_eq!((image.width, image.height), (15, 12), "{name}");
+        assert!(matches!(
+            decode_with_reduce(&fixture(name), 3),
+            Err(Jp2Error::InvalidData(_))
+        ));
     }
     let full = decode(&fixture("gray_lossless.j2k")).unwrap();
     let zero = decode_with_reduce(&fixture("gray_lossless.j2k"), 0).unwrap();

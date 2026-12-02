@@ -11,7 +11,8 @@ Read from the source and its tests; not compared with T.800 or OpenJPEG in this 
 - `MQC_STATES` has 47 entries of (Qe, next-MPS, next-LPS, switch). The source attributes it to "ITU-T T.800 Table D.2"; the attribution was not checked against the standard.
 - Encoder and decoder each hold one state index and MPS per context, `MQC_NUMCTXS` (19) of them.
 - The encoder starts its buffer with one dummy byte; the source comment gives the reason as OpenJPEG's `bp = start - 1` pattern. Byte stuffing after `0xFF` is done in `byteout` and undone in `bytein`.
-- The encoder also has `bypass_init` / `bypass_enc` / `bypass_flush`, `erterm`, `restart_init` and `segmark`; the decoder has `new_raw` / `raw_decode`. Block coding calls none of them (grep, 2026-12-02): they are exercised by `tests/phase2_mqc.rs` only.
+- A new codeword segment keeps the contexts: `MqcDecoder::restart` and `restart_raw` start reading another segment, arithmetic-coded or raw, and `MqcEncoder::restart_segment` starts an empty buffer; the block coder calls them at each termination (see [block-coding](block-coding.md)). The decoder's `raw_decode` reads the raw passes of BYPASS, dropping the bit after a 0xFF.
+- The encoder also has `bypass_init` / `bypass_enc` / `bypass_flush`, `erterm`, `restart_init` and `segmark`; block coding calls none of them (grep, 2026-12-02): they are exercised by `tests/phase2_mqc.rs` only.
 - Input bound: `MqcDecoder::new` copies the segment it is given and appends two `0xFF` bytes; `bytein` stops advancing at that pair, so decoding past the end yields fill bits and never fails or indexes out of range.
 
 ## Code
@@ -20,10 +21,10 @@ Read from the source and its tests; not compared with T.800 or OpenJPEG in this 
 - Tests: `tests/phase2_mqc.rs`
 
 ## Reference behaviour
-- The decoder reads OpenJPEG-made code-blocks: every reversible single-tile fixture decodes to OpenJPEG's output, and every irreversible one to within 1 of it (`tests/reference_fixtures.rs`, 2026-12-02). The encoder is checked only by round trips; no known-answer vector from the standard is in the repo.
+- The decoder reads OpenJPEG-made code-blocks: every reversible fixture decodes to OpenJPEG's output, and every irreversible one to within 1 of it, raw BYPASS passes and terminated segments included (`tests/reference_fixtures.rs`, 2026-12-02). The encoder is checked only by round trips; no known-answer vector from the standard is in the repo.
 
 ## Cross-cutting invariants
-**None.**
+- [coder-contexts-across-segments](../invariant/coder-contexts-across-segments.md)
 
 ## Blast radius
 - [block-coding](block-coding.md) — its only caller; it depends on the flush leaving a stream the decoder can read to the last pass, and on the context count.

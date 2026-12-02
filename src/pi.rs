@@ -1,26 +1,35 @@
-/// Packet Iterator — determines the order in which packets are written/read
-/// based on the progression order (LRCP, RLCP, RPCL, PCRL, CPRL).
+//! Packet order: the sequence of (layer, resolution, component, precinct) in
+//! which the packets of a tile appear, for the five progression orders of
+//! ITU-T T.800 B.12.1.
 
 use crate::types::ProgOrder;
 
-/// Minimal image parameters for packet iteration.
+/// One resolution level of a tile-component, as the packet order needs it.
 #[derive(Debug, Clone)]
-pub struct PiImage {
-    /// Number of components.
-    pub num_comps: u32,
-    /// Per component: number of resolution levels.
-    pub num_res: Vec<u32>,
-    /// [comp][res] -> (precinct_w_count, precinct_h_count).
-    pub num_precincts: Vec<Vec<(u32, u32)>>,
+pub struct PiResolution {
+    /// The resolution's left edge on its own grid, `trx0` (T.800 B-14).
+    pub x0: u32,
+    /// The resolution's top edge on its own grid, `try0`.
+    pub y0: u32,
+    /// The precinct width exponent, PPx.
+    pub ppx: u32,
+    /// The precinct height exponent, PPy.
+    pub ppy: u32,
+    /// Precincts across (B-16).
+    pub precincts_across: u32,
+    /// Precincts down.
+    pub precincts_down: u32,
 }
 
-/// Coding parameters for packet iteration.
+/// One component of a tile: its sub-sampling factors and its resolution
+/// levels, from the NL·LL band (r = 0) up.
 #[derive(Debug, Clone)]
-pub struct PiParams {
-    /// Number of quality layers.
-    pub num_layers: u32,
-    /// Progression order.
-    pub prog_order: ProgOrder,
+pub struct PiComponent {
+    /// XRsiz.
+    pub dx: u32,
+    /// YRsiz.
+    pub dy: u32,
+    pub resolutions: Vec<PiResolution>,
 }
 
 /// Identifies a single packet.
@@ -29,111 +38,85 @@ pub struct PacketIndex {
     pub layer: u32,
     pub res: u32,
     pub comp: u32,
+    /// The precinct's index in raster order within its resolution (B.6).
     pub precinct: u32,
 }
 
-/// Packet iterator that yields packets in the specified progression order.
-pub struct PiIterator {
-    #[allow(dead_code)]
-    image: PiImage,
-    #[allow(dead_code)]
-    params: PiParams,
-    packets: Vec<PacketIndex>,
-    pos: usize,
-}
-
-impl PiIterator {
-    /// Create iterator from image and coding parameters.
-    pub fn new(image: PiImage, params: PiParams) -> Self {
-        let packets = match params.prog_order {
-            ProgOrder::Lrcp => generate_lrcp(&image, &params),
-            ProgOrder::Rlcp => generate_rlcp(&image, &params),
-            ProgOrder::Rpcl => generate_rpcl(&image, &params),
-            ProgOrder::Pcrl => generate_pcrl(&image, &params),
-            ProgOrder::Cprl => generate_cprl(&image, &params),
-        };
-        Self {
-            image,
-            params,
-            packets,
-            pos: 0,
-        }
-    }
-
-    /// Total number of packets.
-    pub fn packet_count(&self) -> usize {
-        self.packets.len()
-    }
-
-    /// Get all packets in order.
-    pub fn packets(&self) -> &[PacketIndex] {
-        &self.packets
-    }
-}
-
-impl Iterator for PiIterator {
-    type Item = PacketIndex;
-
-    fn next(&mut self) -> Option<PacketIndex> {
-        if self.pos < self.packets.len() {
-            let pkt = self.packets[self.pos];
-            self.pos += 1;
-            Some(pkt)
-        } else {
-            None
-        }
-    }
-}
-
-// ── Helper: total precincts for a component at a resolution ──
-
-/// Returns the total number of precincts for component `comp` at resolution `res`.
-fn total_precincts(image: &PiImage, comp: u32, res: u32) -> u32 {
-    let (pw, ph) = image.num_precincts[comp as usize][res as usize];
-    pw * ph
-}
-
-/// Max number of resolution levels across all components.
-fn max_res(image: &PiImage) -> u32 {
-    image.num_res.iter().copied().max().unwrap_or(0)
-}
-
-/// Max number of precincts at a given resolution across all components.
-fn max_precincts_at_res(image: &PiImage, res: u32) -> u32 {
-    let mut max_p = 0u32;
-    for comp in 0..image.num_comps {
-        if res < image.num_res[comp as usize] {
-            max_p = max_p.max(total_precincts(image, comp, res));
-        }
-    }
-    max_p
-}
-
-/// Max precincts across all resolutions and all components (global max).
-fn global_max_precincts(image: &PiImage) -> u32 {
-    let mut max_p = 0u32;
-    for comp in 0..image.num_comps {
-        for res in 0..image.num_res[comp as usize] {
-            max_p = max_p.max(total_precincts(image, comp, res));
-        }
-    }
-    max_p
-}
-
-// ── Progression order generators ──
-
-/// LRCP: Layer-Resolution-Component-Precinct
-fn generate_lrcp(image: &PiImage, params: &PiParams) -> Vec<PacketIndex> {
+/// The packets of a tile whose top-left corner on the reference grid is
+/// (`tile_x0`, `tile_y0`), in progression order `order` with `num_layers`
+/// layers (T.800 B.12.1). A resolution with no precincts has no packets.
+pub fn packet_order(
+    order: ProgOrder,
+    num_layers: u32,
+    tile_x0: u32,
+    tile_y0: u32,
+    comps: &[PiComponent],
+) -> Vec<PacketIndex> {
+    let max_res = comps
+        .iter()
+        .map(|c| c.resolutions.len() as u32)
+        .max()
+        .unwrap_or(0);
+    let precincts = |comp: u32, res: u32| -> u32 {
+        comps[comp as usize]
+            .resolutions
+            .get(res as usize)
+            .map_or(0, |r| r.precincts_across * r.precincts_down)
+    };
     let mut packets = Vec::new();
-    let max_r = max_res(image);
-    for layer in 0..params.num_layers {
-        for res in 0..max_r {
-            for comp in 0..image.num_comps {
-                if res >= image.num_res[comp as usize] {
-                    continue;
+    match order {
+        ProgOrder::Lrcp | ProgOrder::Rlcp => {
+            let lrcp = order == ProgOrder::Lrcp;
+            let (outer_count, inner_count) = if lrcp {
+                (num_layers, max_res)
+            } else {
+                (max_res, num_layers)
+            };
+            for outer in 0..outer_count {
+                for inner in 0..inner_count {
+                    let (layer, res) = if lrcp { (outer, inner) } else { (inner, outer) };
+                    for comp in 0..comps.len() as u32 {
+                        for precinct in 0..precincts(comp, res) {
+                            packets.push(PacketIndex {
+                                layer,
+                                res,
+                                comp,
+                                precinct,
+                            });
+                        }
+                    }
                 }
-                let num_p = total_precincts(image, comp, res);
-                for precinct in 0..num_p {
+            }
+        }
+        ProgOrder::Rpcl | ProgOrder::Pcrl | ProgOrder::Cprl => {
+            let mut keyed = Vec::new();
+            for (comp, c) in comps.iter().enumerate() {
+                let levels = (c.resolutions.len() as u32).saturating_sub(1);
+                for (res, r) in c.resolutions.iter().enumerate() {
+                    let level = levels - res as u32;
+                    for py in 0..r.precincts_down {
+                        let y = start_on_grid(r.y0, r.ppy, c.dy, level, tile_y0, py);
+                        for px in 0..r.precincts_across {
+                            let x = start_on_grid(r.x0, r.ppx, c.dx, level, tile_x0, px);
+                            let (comp, res) = (comp as u64, res as u64);
+                            let key = match order {
+                                ProgOrder::Rpcl => (res, y, x, comp),
+                                ProgOrder::Pcrl => (y, x, comp, res),
+                                _ => (comp, y, x, res),
+                            };
+                            keyed.push((
+                                key,
+                                res as u32,
+                                comp as u32,
+                                px + py * r.precincts_across,
+                            ));
+                        }
+                    }
+                }
+            }
+            keyed.sort_unstable_by_key(|&(key, ..)| key);
+            for (_, res, comp, precinct) in keyed {
+                for layer in 0..num_layers {
                     packets.push(PacketIndex {
                         layer,
                         res,
@@ -147,109 +130,11 @@ fn generate_lrcp(image: &PiImage, params: &PiParams) -> Vec<PacketIndex> {
     packets
 }
 
-/// RLCP: Resolution-Layer-Component-Precinct
-fn generate_rlcp(image: &PiImage, params: &PiParams) -> Vec<PacketIndex> {
-    let mut packets = Vec::new();
-    let max_r = max_res(image);
-    for res in 0..max_r {
-        for layer in 0..params.num_layers {
-            for comp in 0..image.num_comps {
-                if res >= image.num_res[comp as usize] {
-                    continue;
-                }
-                let num_p = total_precincts(image, comp, res);
-                for precinct in 0..num_p {
-                    packets.push(PacketIndex {
-                        layer,
-                        res,
-                        comp,
-                        precinct,
-                    });
-                }
-            }
-        }
+fn start_on_grid(origin: u32, pp: u32, d: u32, level: u32, tile_origin: u32, index: u32) -> u64 {
+    let first = origin >> pp;
+    if index == 0 && u64::from(origin) % (1u64 << pp) != 0 {
+        return u64::from(tile_origin);
     }
-    packets
-}
-
-/// RPCL: Resolution-Precinct-Component-Layer
-fn generate_rpcl(image: &PiImage, params: &PiParams) -> Vec<PacketIndex> {
-    let mut packets = Vec::new();
-    let max_r = max_res(image);
-    for res in 0..max_r {
-        let max_p = max_precincts_at_res(image, res);
-        for precinct in 0..max_p {
-            for comp in 0..image.num_comps {
-                if res >= image.num_res[comp as usize] {
-                    continue;
-                }
-                if precinct >= total_precincts(image, comp, res) {
-                    continue;
-                }
-                for layer in 0..params.num_layers {
-                    packets.push(PacketIndex {
-                        layer,
-                        res,
-                        comp,
-                        precinct,
-                    });
-                }
-            }
-        }
-    }
-    packets
-}
-
-/// PCRL: Precinct-Component-Resolution-Layer
-fn generate_pcrl(image: &PiImage, params: &PiParams) -> Vec<PacketIndex> {
-    let mut packets = Vec::new();
-    let max_p = global_max_precincts(image);
-    for precinct in 0..max_p {
-        for comp in 0..image.num_comps {
-            let max_r = image.num_res[comp as usize];
-            for res in 0..max_r {
-                if precinct >= total_precincts(image, comp, res) {
-                    continue;
-                }
-                for layer in 0..params.num_layers {
-                    packets.push(PacketIndex {
-                        layer,
-                        res,
-                        comp,
-                        precinct,
-                    });
-                }
-            }
-        }
-    }
-    packets
-}
-
-/// CPRL: Component-Precinct-Resolution-Layer
-fn generate_cprl(image: &PiImage, params: &PiParams) -> Vec<PacketIndex> {
-    let mut packets = Vec::new();
-    for comp in 0..image.num_comps {
-        let max_r = image.num_res[comp as usize];
-        // Max precincts across all resolutions for this component
-        let mut max_p = 0u32;
-        for res in 0..max_r {
-            max_p = max_p.max(total_precincts(image, comp, res));
-        }
-        for precinct in 0..max_p {
-            for res in 0..max_r {
-                if precinct >= total_precincts(image, comp, res) {
-                    continue;
-                }
-                for layer in 0..params.num_layers {
-                    packets.push(PacketIndex {
-                        layer,
-                        res,
-                        comp,
-                        precinct,
-                    });
-                }
-            }
-        }
-    }
-    packets
+    let start = (((u128::from(first) + u128::from(index)) << pp) * u128::from(d)) << level;
+    start.min(u128::from(u64::MAX)) as u64
 }

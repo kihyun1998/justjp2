@@ -76,9 +76,12 @@ pub fn decode(data: &[u8]) -> Result<Image> {
 /// * `data` - The encoded JPEG 2000 data
 /// * `reduce` - Number of resolution levels to discard (0 = full resolution)
 ///
+/// Each component is its resolution `NL − reduce`: its width and height
+/// divided by `2^reduce`, rounding up.
+///
 /// # Errors
-/// Only `reduce == 0` is decoded yet; a larger value returns
-/// `Jp2Error::UnsupportedFeature`.
+/// `Jp2Error::InvalidData` when `reduce` exceeds the number of decomposition
+/// levels of a tile.
 pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     if data.len() < 4 {
         return Err(Jp2Error::InvalidData(
@@ -89,12 +92,7 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     let format = detect_format(data)?;
 
     let (components_data, comp_info) = match format {
-        CodecFormat::Jp2 if reduce > 0 => {
-            return Err(Jp2Error::UnsupportedFeature(
-                "decoding at a reduced resolution".to_string(),
-            ))
-        }
-        CodecFormat::Jp2 => jp2::jp2_decode(data)?,
+        CodecFormat::Jp2 => jp2::jp2_decode_with_reduce(data, reduce)?,
         CodecFormat::J2k => j2k::j2k_decode_with_reduce(data, reduce)?,
     };
 
