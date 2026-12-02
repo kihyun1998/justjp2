@@ -14,7 +14,14 @@ pub const COD: u16 = 0xFF52; // Coding style default
 pub const COC: u16 = 0xFF53; // Coding style component
 pub const QCD: u16 = 0xFF5C; // Quantization default
 pub const QCC: u16 = 0xFF5D; // Quantization component
+pub const RGN: u16 = 0xFF5E;
 pub const POC: u16 = 0xFF5F; // Progression order change
+pub const PPM: u16 = 0xFF60;
+pub const PPT: u16 = 0xFF61;
+pub const PLT: u16 = 0xFF58;
+pub const TLM: u16 = 0xFF55;
+pub const PLM: u16 = 0xFF57;
+pub const CRG: u16 = 0xFF63;
 pub const COM: u16 = 0xFF64; // Comment
 pub const SOP: u16 = 0xFF91; // Start of packet
 pub const EPH: u16 = 0xFF92; // End of packet header
@@ -41,6 +48,18 @@ pub struct SizComp {
     pub precision: u8, // Ssiz: bit 7 = signed, bits 0-6 = precision-1
     pub dx: u8,        // XRsiz: horizontal sub-sampling
     pub dy: u8,        // YRsiz: vertical sub-sampling
+}
+
+impl SizComp {
+    /// The sample precision in bits: Ssiz bits 0 to 6, plus one.
+    pub fn bit_depth(&self) -> u32 {
+        u32::from(self.precision & 0x7F) + 1
+    }
+
+    /// Whether the samples are signed: Ssiz bit 7.
+    pub fn is_signed(&self) -> bool {
+        self.precision & 0x80 != 0
+    }
 }
 
 // ── COD marker data ──
@@ -171,6 +190,7 @@ pub fn read_cod(reader: &mut SliceReader) -> Result<CodMarker> {
     let cblk_height_exp = reader.read_u8()?; // SPcod: cblk height exp
     let cblk_style = reader.read_u8()?;     // SPcod: cblk style
     let transform = reader.read_u8()?;      // SPcod: wavelet transform
+    reader.skip(length - 12)?;
 
     Ok(CodMarker {
         coding_style,
@@ -227,6 +247,7 @@ pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
         for _ in 0..num_steps {
             steps.push(reader.read_u16_be()?);
         }
+        reader.skip(remaining % 2)?;
         steps
     };
 

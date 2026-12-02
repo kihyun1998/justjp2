@@ -1,322 +1,181 @@
-/// Tier-2 Packet Encoding/Decoding
-///
-/// Assembles code-block contributions into packets and disassembles them back.
-/// Implements simplified packet header coding with SOP/EPH marker support.
+//! Tier-2 decoding: packet headers and bodies (ITU-T T.800 B.9 and B.10).
+//!
+//! A packet carries, for one layer of one precinct, the coding passes each
+//! code-block of the precinct adds in that layer. Its header says which
+//! code-blocks contribute (an inclusion tag tree, then one bit per block), how
+//! many zero bit-planes a block starts with (a second tag tree, on first
+//! inclusion), how many passes it adds (Table B.4) and how many bytes they take
+//! (the `Lblock` mechanism of B.10.7.1). The body follows: those bytes, block
+//! after block in header order.
+//!
+//! Only a single codeword segment per code-block contribution is read, which is
+//! what a code-block style without termination on every pass and without the
+//! arithmetic coding bypass produces; SOP and EPH markers are not read.
 
-use crate::bio::{BioReader, BioWriter};
+use crate::bio::BioReader;
 use crate::error::{Jp2Error, Result};
+use crate::tgt::TgtTree;
 
-/// SOP marker: 0xFF91
-const SOP_MARKER: u16 = 0xFF91;
-/// EPH marker: 0xFF92
-const EPH_MARKER: u16 = 0xFF92;
+const MAX_ZERO_BITPLANES: i32 = 37;
 
-/// A single code-block's contribution to a packet.
+/// What the packets read so far said about one code-block.
 #[derive(Debug, Clone)]
-pub struct CblkContribution {
-    /// Compressed code-block data.
-    pub data: Vec<u8>,
-    /// Number of coding passes included.
-    pub num_passes: u32,
-    /// Number of zero bitplanes (for first inclusion).
-    pub zero_bitplanes: u32,
-    /// Whether this code-block is included in this packet.
+pub struct CodeBlock {
+    /// Whether the block was included in an earlier packet.
     pub included: bool,
+    /// The number of missing most significant bit-planes, P (B.10.5).
+    pub zero_bitplanes: u32,
+    /// The `Lblock` state variable (B.10.7.1).
+    pub lblock: u32,
+    /// Coding passes received so far, over all layers.
+    pub num_passes: u32,
+    /// The block's codeword bytes received so far, over all layers.
+    pub data: Vec<u8>,
 }
 
-/// Simplified packet: header + body for code-block contributions.
-#[derive(Debug, Clone)]
-pub struct PacketData {
-    /// Whether the packet is empty (no contributions).
-    pub is_empty: bool,
-    /// Code-block contributions.
-    pub cblk_data: Vec<CblkContribution>,
-}
-
-/// Encode the number of new coding passes using the variable-length scheme:
-/// 1 pass  -> 0
-/// 2 passes -> 10
-/// 3-5 passes -> 1100 + 2-bit value (0..3 => 3..5: offset by 3)
-/// 6-36 passes -> 1101 + 5-bit value (0..31 => 6..36: offset by 6)  [but only up to 164]
-/// 37+ passes -> 11100000 + 7-bit value (but we cap at reasonable values)
-///
-/// Simplified encoding following JPEG 2000 spec Table B.4:
-/// 1       -> 0
-/// 2       -> 10
-/// 3..5    -> 1100 + (n-3) in 2 bits
-/// 6..36   -> 1101 + (n-6) in 5 bits
-/// 37..164 -> 11100000 + (n-37) in 7 bits
-fn encode_num_passes(bio: &mut BioWriter, num_passes: u32) {
-    if num_passes == 1 {
-        bio.putbit(0);
-    } else if num_passes == 2 {
-        bio.putbit(1);
-        bio.putbit(0);
-    } else if num_passes <= 5 {
-        bio.write(0b1100, 4);
-        bio.write(num_passes - 3, 2);
-    } else if num_passes <= 36 {
-        bio.write(0b1101, 4);
-        bio.write(num_passes - 6, 5);
-    } else {
-        bio.write(0b11100000, 8);
-        bio.write(num_passes - 37, 7);
+impl Default for CodeBlock {
+    fn default() -> Self {
+        Self {
+            included: false,
+            zero_bitplanes: 0,
+            lblock: 3,
+            num_passes: 0,
+            data: Vec::new(),
+        }
     }
 }
 
-/// Decode the number of new coding passes.
-fn decode_num_passes(bio: &mut BioReader) -> Result<u32> {
-    let bit0 = bio.getbit()?;
-    if bit0 == 0 {
+/// The code-blocks of one sub-band confined to one precinct, with the two tag
+/// trees their packet headers share across layers.
+#[derive(Debug)]
+pub struct PrecinctBand {
+    /// Code-blocks across.
+    pub width: u32,
+    /// Code-blocks down.
+    pub height: u32,
+    /// The code-blocks in raster order.
+    pub blocks: Vec<CodeBlock>,
+    inclusion: TgtTree,
+    zero_bitplanes: TgtTree,
+}
+
+impl PrecinctBand {
+    /// A precinct band of `width` × `height` code-blocks, none received yet.
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            blocks: vec![CodeBlock::default(); width as usize * height as usize],
+            inclusion: TgtTree::create(width, height),
+            zero_bitplanes: TgtTree::create(width, height),
+        }
+    }
+}
+
+/// Read one packet of layer `layer` from the start of `data`, adding what it
+/// carries to `bands`: the precinct's sub-bands in packet order (LL alone at
+/// resolution 0; HL, LH, HH above it).
+///
+/// Returns the number of bytes the packet takes.
+///
+/// # Errors
+/// `OutOfBounds` when the header runs past `data`; `InvalidData` when a body
+/// does, or when a header field is outside what T.800 allows.
+pub fn read_packet(data: &[u8], layer: u32, bands: &mut [PrecinctBand]) -> Result<usize> {
+    let mut bio = BioReader::new(data);
+    let mut lengths: Vec<(usize, usize, u32)> = Vec::new();
+
+    if bio.read(1)? == 1 {
+        let threshold = i32::try_from(layer)
+            .ok()
+            .and_then(|l| l.checked_add(1))
+            .ok_or_else(|| Jp2Error::InvalidData(format!("layer {layer} out of range")))?;
+
+        for (band_index, band) in bands.iter_mut().enumerate() {
+            for y in 0..band.height {
+                for x in 0..band.width {
+                    let index = (y * band.width + x) as usize;
+                    let block = &mut band.blocks[index];
+
+                    let included = if block.included {
+                        bio.read(1)? == 1
+                    } else {
+                        band.inclusion.decode(&mut bio, x, y, threshold)?.is_some()
+                    };
+                    if !included {
+                        continue;
+                    }
+
+                    if !block.included {
+                        block.zero_bitplanes =
+                            read_zero_bitplanes(&mut band.zero_bitplanes, &mut bio, x, y)?;
+                        block.included = true;
+                    }
+
+                    let passes = read_num_passes(&mut bio)?;
+                    while bio.read(1)? == 1 {
+                        block.lblock = block.lblock.saturating_add(1);
+                    }
+                    let bits = block.lblock.saturating_add(31 - passes.leading_zeros());
+                    if bits > 32 {
+                        return Err(Jp2Error::InvalidData(format!(
+                            "code-block length field of {bits} bits"
+                        )));
+                    }
+                    let length = bio.read(bits)?;
+
+                    block.num_passes = block.num_passes.saturating_add(passes);
+                    lengths.push((band_index, index, length));
+                }
+            }
+        }
+    }
+    bio.inalign()?;
+
+    let mut pos = bio.numbytes();
+    for (band_index, index, length) in lengths {
+        let end = pos
+            .checked_add(length as usize)
+            .filter(|&end| end <= data.len())
+            .ok_or_else(|| {
+                Jp2Error::InvalidData(format!(
+                    "code-block contribution of {length} bytes runs past the tile data"
+                ))
+            })?;
+        bands[band_index].blocks[index]
+            .data
+            .extend_from_slice(&data[pos..end]);
+        pos = end;
+    }
+    Ok(pos)
+}
+
+fn read_zero_bitplanes(tree: &mut TgtTree, bio: &mut BioReader, x: u32, y: u32) -> Result<u32> {
+    for threshold in 1..=MAX_ZERO_BITPLANES + 1 {
+        if let Some(value) = tree.decode(bio, x, y, threshold)? {
+            return Ok(value as u32);
+        }
+    }
+    Err(Jp2Error::InvalidData(format!(
+        "more than {MAX_ZERO_BITPLANES} zero bit-planes"
+    )))
+}
+
+/// The number of coding passes a block adds to a packet (Table B.4).
+pub fn read_num_passes(bio: &mut BioReader) -> Result<u32> {
+    if bio.read(1)? == 0 {
         return Ok(1);
     }
-    let bit1 = bio.getbit()?;
-    if bit1 == 0 {
+    if bio.read(1)? == 0 {
         return Ok(2);
     }
-    // Two more bits to distinguish 3-5 vs 6-36 vs 37+
-    let bit2 = bio.getbit()?;
-    let bit3 = bio.getbit()?;
-    if bit2 == 0 && bit3 == 0 {
-        // 1100 + 2-bit value
-        let v = bio.read(2)?;
-        Ok(3 + v)
-    } else if bit2 == 0 && bit3 == 1 {
-        // 1101 + 5-bit value
-        let v = bio.read(5)?;
-        Ok(6 + v)
-    } else {
-        // 111x xxxx + 7 bits
-        // We already read 4 bits (11, bit2, bit3), need 4 more for the prefix then 7-bit value
-        let _extra = bio.read(4)?; // remaining prefix bits
-        let v = bio.read(7)?;
-        Ok(37 + v)
+    let n = bio.read(2)?;
+    if n != 3 {
+        return Ok(3 + n);
     }
-}
-
-/// Compute the number of bytes needed to represent `len` as a variable-length field.
-/// Uses a simple scheme: lengths < 256 use 1 byte, < 65536 use 2 bytes, etc.
-fn length_num_bytes(len: usize) -> u32 {
-    if len < 256 {
-        1
-    } else if len < 65536 {
-        2
-    } else if len < 16_777_216 {
-        3
-    } else {
-        4
+    let n = bio.read(5)?;
+    if n != 31 {
+        return Ok(6 + n);
     }
-}
-
-/// Encode a packet from code-block contributions.
-///
-/// Returns the encoded packet bytes including optional SOP/EPH markers.
-pub fn encode_packet(
-    contributions: &[CblkContribution],
-    use_sop: bool,
-    use_eph: bool,
-) -> Vec<u8> {
-    let mut output = Vec::new();
-
-    // SOP marker segment: FF91 + Lsop(2 bytes=0004) + Nsop(2 bytes)
-    if use_sop {
-        output.push((SOP_MARKER >> 8) as u8);
-        output.push((SOP_MARKER & 0xFF) as u8);
-        output.push(0x00);
-        output.push(0x04); // Lsop = 4
-        output.push(0x00);
-        output.push(0x00); // Nsop = 0 (simplified)
-    }
-
-    // Check if packet is empty
-    let has_data = contributions.iter().any(|c| c.included && !c.data.is_empty());
-
-    let mut bio = BioWriter::new();
-
-    if !has_data {
-        // Empty packet: just write 0 bit
-        bio.putbit(0);
-        let _ = bio.flush();
-        output.extend_from_slice(bio.as_slice());
-
-        if use_eph {
-            output.push((EPH_MARKER >> 8) as u8);
-            output.push((EPH_MARKER & 0xFF) as u8);
-        }
-        return output;
-    }
-
-    // Non-empty packet: write 1 bit
-    bio.putbit(1);
-
-    // For each code-block, write header info
-    for contrib in contributions {
-        if !contrib.included {
-            // Not included: write 0 bit
-            bio.putbit(0);
-            continue;
-        }
-
-        // Included: write 1 bit
-        bio.putbit(1);
-
-        // Zero bitplanes (simplified: write as 8-bit value)
-        bio.write(contrib.zero_bitplanes, 8);
-
-        // Number of coding passes
-        encode_num_passes(&mut bio, contrib.num_passes);
-
-        // Length of code-block data
-        let num_len_bytes = length_num_bytes(contrib.data.len());
-        bio.write(num_len_bytes, 2); // 2 bits for length-of-length
-        bio.write(contrib.data.len() as u32, num_len_bytes * 8);
-    }
-
-    let _ = bio.flush();
-    output.extend_from_slice(bio.as_slice());
-
-    // EPH marker after packet header
-    if use_eph {
-        output.push((EPH_MARKER >> 8) as u8);
-        output.push((EPH_MARKER & 0xFF) as u8);
-    }
-
-    // Packet body: concatenated code-block data
-    for contrib in contributions {
-        if contrib.included {
-            output.extend_from_slice(&contrib.data);
-        }
-    }
-
-    output
-}
-
-/// Decode a packet, returning code-block contributions and bytes consumed.
-///
-/// `num_cblks` is the expected number of code-blocks in the precinct.
-/// `first_inclusion` indicates whether each code-block is being included for the first time
-/// (used for zero-bitplane decoding).
-pub fn decode_packet(
-    data: &[u8],
-    num_cblks: usize,
-    _first_inclusion: &[bool],
-) -> Result<(PacketData, usize)> {
-    let mut offset = 0usize;
-
-    // Check for SOP marker
-    if data.len() >= offset + 2
-        && data[offset] == (SOP_MARKER >> 8) as u8
-        && data[offset + 1] == (SOP_MARKER & 0xFF) as u8
-    {
-        // Skip SOP marker segment: marker(2) + Lsop(2) + Nsop(2) = 6 bytes
-        offset += 6;
-    }
-
-    if offset >= data.len() {
-        return Err(Jp2Error::OutOfBounds {
-            offset,
-            len: 1,
-        });
-    }
-
-    let mut bio = BioReader::new(&data[offset..]);
-
-    // Read empty flag
-    let non_empty = bio.getbit()?;
-
-    if non_empty == 0 {
-        let _ = bio.inalign();
-        let header_bytes = bio.numbytes();
-        offset += header_bytes;
-
-        // Check for EPH marker
-        if data.len() >= offset + 2
-            && data[offset] == (EPH_MARKER >> 8) as u8
-            && data[offset + 1] == (EPH_MARKER & 0xFF) as u8
-        {
-            offset += 2;
-        }
-
-        return Ok((
-            PacketData {
-                is_empty: true,
-                cblk_data: Vec::new(),
-            },
-            offset,
-        ));
-    }
-
-    // Non-empty packet: read code-block headers
-    let mut contrib_infos: Vec<(bool, u32, u32, usize)> = Vec::with_capacity(num_cblks);
-
-    for _i in 0..num_cblks {
-        let included = bio.getbit()?;
-        if included == 0 {
-            contrib_infos.push((false, 0, 0, 0));
-            continue;
-        }
-
-        // Zero bitplanes
-        let zero_bp = bio.read(8)?;
-
-        // Number of passes
-        let num_passes = decode_num_passes(&mut bio)?;
-
-        // Length
-        let num_len_bytes = bio.read(2)?;
-        let data_len = bio.read(num_len_bytes * 8)? as usize;
-
-        contrib_infos.push((true, zero_bp, num_passes, data_len));
-    }
-
-    let _ = bio.inalign();
-    let header_bytes = bio.numbytes();
-    offset += header_bytes;
-
-    // Check for EPH marker
-    if data.len() >= offset + 2
-        && data[offset] == (EPH_MARKER >> 8) as u8
-        && data[offset + 1] == (EPH_MARKER & 0xFF) as u8
-    {
-        offset += 2;
-    }
-
-    // Read packet body
-    let mut contributions = Vec::with_capacity(num_cblks);
-    for (included, zero_bp, num_passes, data_len) in contrib_infos {
-        if !included {
-            contributions.push(CblkContribution {
-                data: Vec::new(),
-                num_passes: 0,
-                zero_bitplanes: 0,
-                included: false,
-            });
-            continue;
-        }
-
-        if offset + data_len > data.len() {
-            return Err(Jp2Error::OutOfBounds {
-                offset,
-                len: data_len,
-            });
-        }
-
-        let cblk_data = data[offset..offset + data_len].to_vec();
-        offset += data_len;
-
-        contributions.push(CblkContribution {
-            data: cblk_data,
-            num_passes,
-            zero_bitplanes: zero_bp,
-            included: true,
-        });
-    }
-
-    Ok((
-        PacketData {
-            is_empty: false,
-            cblk_data: contributions,
-        },
-        offset,
-    ))
+    Ok(37 + bio.read(7)?)
 }

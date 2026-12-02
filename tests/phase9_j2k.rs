@@ -1,9 +1,12 @@
-/// Phase 9: J2K codestream tests — markers and encode/decode.
+//! Phase 9: J2K codestream tests — markers, and what the decoder refuses.
 
+mod common;
+
+use common::fixture;
 use justjp2::j2k;
 use justjp2::marker::*;
 use justjp2::stream::{SliceReader, VecWriter};
-use justjp2::tcd::{TcdComponent, TcdParams};
+use justjp2::Jp2Error;
 
 // ─── Marker parsing tests ───
 
@@ -194,145 +197,6 @@ fn write_read_qcd_roundtrip() {
     assert_eq!(parsed.stepsizes, vec![0x1234, 0x5678, 0x9ABC]);
 }
 
-// ─── J2K encode/decode tests ───
-
-fn make_grayscale_8bit(width: u32, height: u32) -> (Vec<Vec<i32>>, Vec<TcdComponent>) {
-    let n = (width * height) as usize;
-    // Alternating pattern (avoids T1 boundary-value edge cases with value 0)
-    let samples: Vec<i32> = (0..n).map(|i| if i % 2 == 0 { 200 } else { 50 }).collect();
-    let comp_info = vec![TcdComponent {
-        width,
-        height,
-        precision: 8,
-        signed: false,
-        dx: 1,
-        dy: 1,
-    }];
-    (vec![samples], comp_info)
-}
-
-#[test]
-fn encode_minimal_j2k() {
-    let (components, comp_info) = make_grayscale_8bit(16, 16);
-    let params = TcdParams {
-        num_res: 2,
-        cblk_w: 16,
-        cblk_h: 16,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream = j2k::j2k_encode(&components, &comp_info, &params).unwrap();
-
-    // Check SOC at start
-    assert_eq!(codestream[0], 0xFF);
-    assert_eq!(codestream[1], 0x4F);
-
-    // Check EOC at end
-    let len = codestream.len();
-    assert_eq!(codestream[len - 2], 0xFF);
-    assert_eq!(codestream[len - 1], 0xD9);
-
-    // Should be non-trivially long
-    assert!(codestream.len() > 20);
-}
-
-#[test]
-fn decode_minimal_j2k() {
-    let (components, comp_info) = make_grayscale_8bit(16, 16);
-    let params = TcdParams {
-        num_res: 2,
-        cblk_w: 16,
-        cblk_h: 16,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream = j2k::j2k_encode(&components, &comp_info, &params).unwrap();
-    let (decoded_comps, decoded_info) = j2k::j2k_decode(&codestream).unwrap();
-
-    assert_eq!(decoded_comps.len(), 1);
-    assert_eq!(decoded_info.len(), 1);
-    assert_eq!(decoded_info[0].width, 16);
-    assert_eq!(decoded_info[0].height, 16);
-    assert_eq!(decoded_info[0].precision, 8);
-}
-
-#[test]
-fn encode_decode_roundtrip() {
-    // Use same parameters as phase8 lossless_gray test
-    let (components, comp_info) = make_grayscale_8bit(16, 16);
-    let params = TcdParams {
-        num_res: 2,  // 1 decomposition level
-        cblk_w: 16,
-        cblk_h: 16,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream = j2k::j2k_encode(&components, &comp_info, &params).unwrap();
-
-    // Verify header params match
-    let header = j2k::j2k_read_header(&codestream).unwrap();
-    assert_eq!(header.siz.width, 16);
-    assert_eq!(header.siz.height, 16);
-    assert_eq!(header.cod.num_decomp, 1);
-    assert_eq!(header.cod.transform, 1);
-    assert_eq!(header.cod.cblk_width_exp, 2, "cblk_width_exp mismatch");
-    assert_eq!(header.cod.cblk_height_exp, 2, "cblk_height_exp mismatch");
-
-    let (decoded_comps, _decoded_info) = j2k::j2k_decode(&codestream).unwrap();
-
-    // The 5/3 reversible DWT is exact, but the T1 EBCOT midpoint reconstruction
-    // introduces a +-1 error on some coefficients (same as phase 8 TCD tests).
-    assert_eq!(decoded_comps.len(), 1);
-    assert_eq!(decoded_comps[0].len(), components[0].len());
-    let max_err: i32 = components[0]
-        .iter()
-        .zip(decoded_comps[0].iter())
-        .map(|(&o, &d)| (o - d).abs())
-        .max()
-        .unwrap_or(0);
-    assert!(
-        max_err <= 1,
-        "reversible roundtrip max error should be <= 1, got {max_err}"
-    );
-}
-
-#[test]
-fn header_parsing() {
-    let (components, comp_info) = make_grayscale_8bit(64, 48);
-    let params = TcdParams {
-        num_res: 4,
-        cblk_w: 64,
-        cblk_h: 64,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream = j2k::j2k_encode(&components, &comp_info, &params).unwrap();
-    let header = j2k::j2k_read_header(&codestream).unwrap();
-
-    assert_eq!(header.siz.width, 64);
-    assert_eq!(header.siz.height, 48);
-    assert_eq!(header.siz.num_comps, 1);
-    assert_eq!(header.cod.num_decomp, 3); // num_res=4 -> num_decomp=3
-    assert_eq!(header.cod.transform, 1);  // reversible 5/3
-    assert_eq!(header.cod.num_layers, 1);
-}
-
 // ─── SOT marker test ───
 
 #[test]
@@ -356,122 +220,6 @@ fn write_read_sot_roundtrip() {
     assert_eq!(parsed.tile_part_len, 1234);
     assert_eq!(parsed.tile_part_no, 0);
     assert_eq!(parsed.num_tile_parts, 1);
-}
-
-// ─── Debug: direct TCD vs J2K comparison ───
-
-#[test]
-fn tcd_vs_j2k_tile_bytes_match() {
-    use justjp2::tcd::{self, TileData};
-
-    // Verify that J2K wrapping preserves exact tile data bytes
-    let (components, comp_info) = make_grayscale_8bit(16, 16);
-    let params = TcdParams {
-        num_res: 2, cblk_w: 16, cblk_h: 16,
-        reversible: true, num_layers: 1, use_mct: false,
-        reduce: 0, max_bytes: None,
-    };
-
-    // Direct TCD encode
-    let tile = TileData { components: components.clone(), width: 16, height: 16 };
-    let encoded = tcd::encode_tile(&tile, &comp_info, &params).unwrap();
-
-    // J2K encode
-    let cs = j2k::j2k_encode(&components, &comp_info, &params).unwrap();
-
-    // Extract tile bytes from J2K codestream and verify they match
-    let mut reader = justjp2::stream::SliceReader::new(&cs);
-    reader.skip(2).unwrap(); // SOC
-    loop {
-        let m = justjp2::marker::read_marker(&mut reader).unwrap();
-        if m == justjp2::marker::SOT { break; }
-        let len = reader.read_u16_be().unwrap() as usize;
-        if len >= 2 { reader.skip(len - 2).unwrap(); }
-    }
-    let sot = justjp2::marker::read_sot(&mut reader).unwrap();
-    let _sod = justjp2::marker::read_marker(&mut reader).unwrap();
-    let tile_data_len = (sot.tile_part_len - 14) as usize;
-    let tile_bytes = reader.read_bytes(tile_data_len).unwrap();
-    assert_eq!(tile_bytes, encoded.data.as_slice(), "tile data bytes mismatch");
-
-    // Verify j2k_decode produces same result as direct TCD decode
-    let decoded_direct = tcd::decode_tile(&encoded, &comp_info, &params, 16, 16).unwrap();
-    let (dec_j2k, _) = j2k::j2k_decode(&cs).unwrap();
-    assert_eq!(dec_j2k[0], decoded_direct.components[0],
-        "j2k_decode and direct TCD decode should produce identical results");
-}
-
-// ─── Edge case: constant image ───
-
-#[test]
-fn encode_decode_constant_image() {
-    let width = 16u32;
-    let height = 16u32;
-    let n = (width * height) as usize;
-    let samples = vec![128i32; n];
-    let comp_info = vec![TcdComponent {
-        width,
-        height,
-        precision: 8,
-        signed: false,
-        dx: 1,
-        dy: 1,
-    }];
-    let params = TcdParams {
-        num_res: 2,
-        cblk_w: 16,
-        cblk_h: 16,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream = j2k::j2k_encode(&[samples.clone()], &comp_info, &params).unwrap();
-    let (decoded, _) = j2k::j2k_decode(&codestream).unwrap();
-
-    assert_eq!(decoded[0], samples);
-}
-
-#[test]
-fn unknown_marker_skip() {
-    // Insert an unknown marker (0xFF60 with 4 bytes payload) between COD and QCD.
-    // The decoder should skip it and still decode correctly.
-    let w = 8u32;
-    let h = 8u32;
-    let samples: Vec<i32> = (0..64).map(|i| (i * 3) % 256).collect();
-    let comp_info = vec![TcdComponent {
-        width: w, height: h, precision: 8, signed: false, dx: 1, dy: 1,
-    }];
-    let params = TcdParams {
-        num_res: 2, cblk_w: 8, cblk_h: 8, reversible: true, num_layers: 1, use_mct: false,
-        reduce: 0, max_bytes: None,
-    };
-
-    let original = j2k::j2k_encode(&[samples.clone()], &comp_info, &params).unwrap();
-
-    // Find the QCD marker (0xFF5C) and insert unknown marker before it
-    let mut modified = Vec::new();
-    let mut i = 0;
-    let mut inserted = false;
-    while i < original.len() - 1 {
-        if !inserted && original[i] == 0xFF && original[i + 1] == 0x5C {
-            // Insert unknown marker 0xFF60 with Lunk=4 (2 bytes data)
-            modified.extend_from_slice(&[0xFF, 0x60, 0x00, 0x04, 0xAB, 0xCD]);
-            inserted = true;
-        }
-        modified.push(original[i]);
-        i += 1;
-    }
-    if i < original.len() {
-        modified.push(original[i]);
-    }
-
-    // Should still decode
-    let (decoded, _) = j2k::j2k_decode(&modified).unwrap();
-    assert_eq!(decoded.len(), 1);
-    assert_eq!(decoded[0].len(), 64);
 }
 
 #[test]
@@ -501,166 +249,220 @@ fn marker_segment_length() {
     assert_eq!(len_field, expected_len, "SIZ length field mismatch");
 }
 
-// ─── Multi-tile encode/decode tests ───
+fn segment(data: &[u8], code: u16) -> usize {
+    let mut pos = 2;
+    loop {
+        let found = u16::from_be_bytes([data[pos], data[pos + 1]]);
+        if found == code {
+            return pos;
+        }
+        assert_ne!(found, SOT, "marker 0x{code:04X} not in the main header");
+        pos += 2 + u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
+    }
+}
+
+fn insert_before(data: &[u8], code: u16, bytes: &[u8]) -> Vec<u8> {
+    let at = segment(data, code);
+    [&data[..at], bytes, &data[at..]].concat()
+}
+
+fn first_sot(data: &[u8]) -> usize {
+    data.windows(2).position(|w| w == [0xFF, 0x90]).unwrap()
+}
+
+fn assert_unsupported(data: &[u8], expected: &str) {
+    match j2k::j2k_decode(data) {
+        Err(Jp2Error::UnsupportedFeature(msg)) if msg.contains(expected) => {}
+        other => panic!("expected UnsupportedFeature naming {expected:?}, got {other:?}"),
+    }
+}
+
+fn assert_invalid(data: &[u8], expected: &str) {
+    match j2k::j2k_decode(data) {
+        Err(Jp2Error::InvalidData(msg)) if msg.contains(expected) => {}
+        other => panic!("expected InvalidData naming {expected:?}, got {other:?}"),
+    }
+}
 
 #[test]
-fn multi_tile_encode_decode() {
-    // 16x16 image with 8x8 tiles -> 4 tiles
-    let w = 16u32;
-    let h = 16u32;
-    let n = (w * h) as usize;
-    let samples: Vec<i32> = (0..n).map(|i| ((i * 7 + 3) % 256) as i32).collect();
-    let comp_info = vec![TcdComponent {
-        width: w,
-        height: h,
-        precision: 8,
-        signed: false,
-        dx: 1,
-        dy: 1,
-    }];
-    let params = TcdParams {
-        num_res: 2,
-        cblk_w: 8,
-        cblk_h: 8,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream =
-        j2k::j2k_encode_tiled(&[samples.clone()], &comp_info, &params, 8, 8).unwrap();
-
-    // Verify SIZ has correct tile dimensions
-    let header = j2k::j2k_read_header(&codestream).unwrap();
-    assert_eq!(header.siz.tile_width, 8);
-    assert_eq!(header.siz.tile_height, 8);
-    assert_eq!(header.siz.width, 16);
-    assert_eq!(header.siz.height, 16);
-
-    // Decode and verify
-    let (decoded, dec_info) = j2k::j2k_decode(&codestream).unwrap();
-    assert_eq!(dec_info.len(), 1);
-    assert_eq!(dec_info[0].width, 16);
-    assert_eq!(dec_info[0].height, 16);
-    assert_eq!(decoded.len(), 1);
-    assert_eq!(decoded[0].len(), n);
-
-    // Check near-lossless roundtrip
-    // With small 8x8 tiles and DWT, the T1 midpoint reconstruction can cause
-    // errors up to +-3 at tile boundaries.
-    let max_err: i32 = samples
-        .iter()
-        .zip(decoded[0].iter())
-        .map(|(&o, &d)| (o - d).abs())
-        .max()
-        .unwrap_or(0);
-    assert!(
-        max_err <= 3,
-        "multi-tile roundtrip max error should be <= 3, got {}",
-        max_err
+fn fixture_decodes_before_patching() {
+    let (samples, info) = j2k::j2k_decode(&fixture("gray_lossless.j2k")).unwrap();
+    assert_eq!(
+        (info[0].width, info[0].height, samples[0].len()),
+        (29, 23, 29 * 23)
     );
 }
 
 #[test]
-fn specific_tile_decode() {
-    // Encode with 4 tiles, decode all, verify each quadrant has correct data
-    let w = 16u32;
-    let h = 16u32;
-    let n = (w * h) as usize;
-
-    // Create distinct patterns in each 8x8 quadrant
-    let mut samples = vec![0i32; n];
-    for y in 0..h {
-        for x in 0..w {
-            let quadrant = if x < 8 && y < 8 {
-                50
-            } else if x >= 8 && y < 8 {
-                100
-            } else if x < 8 && y >= 8 {
-                150
-            } else {
-                200
-            };
-            samples[(y * w + x) as usize] = quadrant;
-        }
+fn informational_markers_are_skipped() {
+    let original = j2k::j2k_decode(&fixture("gray_lossless.j2k")).unwrap().0;
+    for code in [COM, TLM, PLM, CRG] {
+        let mut bytes = code.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0x00, 0x04, 0xAB, 0xCD]);
+        let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
+        let decoded = j2k::j2k_decode(&data).unwrap().0;
+        assert_eq!(decoded, original, "marker 0x{code:04X}");
     }
-
-    let comp_info = vec![TcdComponent {
-        width: w,
-        height: h,
-        precision: 8,
-        signed: false,
-        dx: 1,
-        dy: 1,
-    }];
-    let params = TcdParams {
-        num_res: 2,
-        cblk_w: 8,
-        cblk_h: 8,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    let codestream =
-        j2k::j2k_encode_tiled(&[samples.clone()], &comp_info, &params, 8, 8).unwrap();
-    let (decoded, _) = j2k::j2k_decode(&codestream).unwrap();
-
-    // Check each quadrant center pixel is approximately correct
-    assert!((decoded[0][(2 * w + 2) as usize] - 50).abs() <= 1);   // top-left
-    assert!((decoded[0][(2 * w + 10) as usize] - 100).abs() <= 1); // top-right
-    assert!((decoded[0][(10 * w + 2) as usize] - 150).abs() <= 1); // bottom-left
-    assert!((decoded[0][(10 * w + 10) as usize] - 200).abs() <= 1);// bottom-right
 }
 
 #[test]
-fn reduce_resolution_decode() {
-    // Encode at full resolution, decode at half resolution
-    let w = 16u32;
-    let h = 16u32;
-    let n = (w * h) as usize;
-    let samples: Vec<i32> = (0..n).map(|i| ((i * 5 + 10) % 256) as i32).collect();
-    let comp_info = vec![TcdComponent {
-        width: w,
-        height: h,
-        precision: 8,
-        signed: false,
-        dx: 1,
-        dy: 1,
-    }];
-    let params = TcdParams {
-        num_res: 3, // 2 decomposition levels
-        cblk_w: 16,
-        cblk_h: 16,
-        reversible: true,
-        num_layers: 1,
-        use_mct: false,
-        reduce: 0,
-        max_bytes: None,
-    };
+fn markers_that_change_decoding_are_refused() {
+    for (code, named) in [
+        (COC, "COC"),
+        (QCC, "QCC"),
+        (RGN, "RGN"),
+        (POC, "POC"),
+        (PPM, "PPM"),
+        (0xFF50, "0xFF50"),
+    ] {
+        let mut bytes = code.to_be_bytes().to_vec();
+        bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
+        let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
+        assert_unsupported(&data, named);
+    }
+}
 
-    let codestream = j2k::j2k_encode(&[samples.clone()], &comp_info, &params).unwrap();
+#[test]
+fn coding_styles_not_read_are_refused() {
+    for scod in [0x02, 0x04, 0x08] {
+        let mut data = fixture("gray_lossless.j2k");
+        let at = segment(&data, COD) + 4;
+        data[at] = scod;
+        assert_unsupported(
+            &data,
+            ["", "", "SOP", "", "EPH", "", "", "", "coding style"][scod as usize],
+        );
+    }
+    for order in 1..=4 {
+        let mut data = fixture("gray_lossless.j2k");
+        let at = segment(&data, COD) + 5;
+        data[at] = order;
+        assert_unsupported(&data, &format!("progression order {order}"));
+    }
+    for style in [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40] {
+        let mut data = fixture("gray_lossless.j2k");
+        let at = segment(&data, COD) + 12;
+        data[at] = style;
+        assert_unsupported(&data, &format!("code-block style 0x{style:02X}"));
+    }
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD) + 13;
+    data[at] = 0;
+    assert_unsupported(&data, "9/7");
+}
 
-    // Decode at reduce=1 (half resolution)
-    let (decoded, dec_info) = j2k::j2k_decode_with_reduce(&codestream, 1).unwrap();
-    assert_eq!(dec_info.len(), 1);
-    assert_eq!(dec_info[0].width, 8);  // (16+1)/2 = 8
-    assert_eq!(dec_info[0].height, 8);
-    assert_eq!(decoded[0].len(), 64);  // 8*8
+#[test]
+fn precinct_sizes_are_refused_without_losing_the_marker_walk() {
+    let data = fixture("gray_lossless.j2k");
+    let cod = segment(&data, COD);
+    let len = u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize;
+    let resolutions = data[cod + 9] as usize + 1;
+    let mut patched = data[..cod + 2 + len].to_vec();
+    patched[cod + 4] = 0x01;
+    patched[cod + 2..cod + 4].copy_from_slice(&((len + resolutions) as u16).to_be_bytes());
+    patched.extend(std::iter::repeat(0xFF).take(resolutions));
+    patched.extend_from_slice(&data[cod + 2 + len..]);
+    assert_unsupported(&patched, "precinct sizes");
+}
 
-    // Decode at reduce=2 (quarter resolution)
-    let (decoded2, dec_info2) = j2k::j2k_decode_with_reduce(&codestream, 2).unwrap();
-    assert_eq!(dec_info2[0].width, 4);  // (8+1)/2 = 4
-    assert_eq!(dec_info2[0].height, 4);
-    assert_eq!(decoded2[0].len(), 16); // 4*4
+#[test]
+fn image_geometry_not_read_is_refused() {
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, SIZ) + 41;
+    data[at] = 2;
+    assert_unsupported(&data, "sub-sampled component 0");
 
-    // Full resolution should still work
-    let (decoded_full, dec_info_full) = j2k::j2k_decode_with_reduce(&codestream, 0).unwrap();
-    assert_eq!(dec_info_full[0].width, 16);
-    assert_eq!(dec_info_full[0].height, 16);
-    assert_eq!(decoded_full[0].len(), 256);
+    let mut data = fixture("gray_lossless.j2k");
+    let siz = segment(&data, SIZ);
+    data[siz + 22..siz + 26].copy_from_slice(&16u32.to_be_bytes());
+    assert_unsupported(&data, "2x1 tiles");
+
+    let mut data = fixture("gray_lossless.j2k");
+    let siz = segment(&data, SIZ);
+    data[siz + 14..siz + 18].copy_from_slice(&1u32.to_be_bytes());
+    data[siz + 30..siz + 34].copy_from_slice(&1u32.to_be_bytes());
+    assert_unsupported(&data, "image offset");
+
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, SIZ) + 40;
+    data[at] = 30;
+    assert_unsupported(&data, "precision 31");
+}
+
+#[test]
+fn quantization_with_the_reversible_transform_is_refused() {
+    let mut data = fixture("gray_lossless.j2k");
+    let qcd = segment(&data, QCD);
+    data[qcd + 4] = (data[qcd + 4] & 0xE0) | 0x02;
+    assert_unsupported(&data, "quantization style 2");
+}
+
+#[test]
+fn several_tile_parts_are_refused() {
+    let mut data = fixture("gray_lossless.j2k");
+    let sot = first_sot(&data);
+    data[sot + 11] = 2;
+    assert_unsupported(&data, "more than one tile-part");
+}
+
+#[test]
+fn reduced_resolution_is_refused() {
+    match j2k::j2k_decode_with_reduce(&fixture("gray_lossless.j2k"), 1) {
+        Err(Jp2Error::UnsupportedFeature(_)) => {}
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}
+
+#[test]
+fn invalid_header_values_are_invalid_data() {
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD) + 5;
+    data[at] = 5;
+    assert_invalid(&data, "progression order 5");
+
+    let mut data = fixture("gray_lossless.j2k");
+    let cod = segment(&data, COD);
+    data[cod + 6..cod + 8].copy_from_slice(&0u16.to_be_bytes());
+    assert_invalid(&data, "zero layers");
+
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD) + 13;
+    data[at] = 2;
+    assert_invalid(&data, "wavelet transform 2");
+
+    let mut data = fixture("gray_lossless.j2k");
+    let cod = segment(&data, COD);
+    data[cod + 10] = 5;
+    data[cod + 11] = 5;
+    assert_invalid(&data, "code-block size exponents 5 and 5");
+
+    let mut data = fixture("gray_lossless.j2k");
+    let at = segment(&data, SIZ) + 42;
+    data[at] = 0;
+    assert_invalid(&data, "sub-sampling factor of 0");
+}
+
+#[test]
+fn truncated_tile_data_is_an_error_at_every_length() {
+    let data = fixture("gray_lossless.j2k");
+    let sot = first_sot(&data);
+    let sod = data.windows(2).rposition(|w| w == [0xFF, 0x93]).unwrap();
+    for end in sod + 2..data.len() - 2 {
+        let mut cut = data[..end].to_vec();
+        cut[sot + 6..sot + 10].copy_from_slice(&((end - sot) as u32).to_be_bytes());
+        assert!(
+            j2k::j2k_decode(&cut).is_err(),
+            "cut at {end} of {}",
+            data.len()
+        );
+    }
+}
+
+#[test]
+fn psot_past_the_data_is_invalid() {
+    let mut data = fixture("gray_lossless.j2k");
+    let sot = first_sot(&data);
+    let len = data.len() as u32;
+    data[sot + 6..sot + 10].copy_from_slice(&len.to_be_bytes());
+    assert_invalid(&data, "tile-part length");
 }

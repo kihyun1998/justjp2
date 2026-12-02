@@ -88,10 +88,10 @@ fn encode_decode_roundtrip() {
     let v2 = dec_tree.decode(&mut bio_r, 0, 1, threshold).unwrap();
     let v3 = dec_tree.decode(&mut bio_r, 1, 1, threshold).unwrap();
 
-    assert_eq!(v0, 3);
-    assert_eq!(v1, 5);
-    assert_eq!(v2, 2);
-    assert_eq!(v3, 4);
+    assert_eq!(v0, Some(3));
+    assert_eq!(v1, Some(5));
+    assert_eq!(v2, Some(2));
+    assert_eq!(v3, Some(4));
 }
 
 #[test]
@@ -144,7 +144,8 @@ fn multi_leaf_encode_decode() {
         for h in 0..4u32 {
             let decoded = dec_tree.decode(&mut bio_r, h, v, threshold).unwrap();
             assert_eq!(
-                decoded, values[v as usize][h as usize],
+                decoded,
+                Some(values[v as usize][h as usize]),
                 "mismatch at ({h}, {v})"
             );
         }
@@ -167,4 +168,34 @@ fn parent_propagation() {
     // 루트도 min(2, ...) = 2
     let root_idx = tree.num_nodes() - 1;
     assert_eq!(tree.nodes[root_idx].value, 2);
+}
+
+#[test]
+fn decodes_the_t800_figure_b12_example() {
+    let data = [0x79, 0xA0];
+    let mut bio = BioReader::new(&data);
+    let mut tree = TgtTree::create(6, 3);
+    assert_eq!(tree.num_levels(), 4);
+
+    assert_eq!(tree.decode(&mut bio, 0, 0, 10).unwrap(), Some(1));
+    assert_eq!(tree.decode(&mut bio, 1, 0, 10).unwrap(), Some(3));
+    assert_eq!(tree.decode(&mut bio, 2, 0, 10).unwrap(), Some(2));
+    assert_eq!(bio.numbytes(), 2);
+}
+
+#[test]
+fn decode_stops_at_the_threshold_and_resumes() {
+    let data = [0x20];
+    let mut bio = BioReader::new(&data);
+    let mut tree = TgtTree::create(1, 1);
+
+    assert_eq!(tree.decode(&mut bio, 0, 0, 1).unwrap(), None);
+    assert_eq!(tree.decode(&mut bio, 0, 0, 3).unwrap(), Some(2));
+    assert_eq!(tree.decode(&mut bio, 0, 0, 3).unwrap(), Some(2));
+}
+
+#[test]
+fn create_with_a_zero_dimension_has_a_root() {
+    let tree = TgtTree::create(0, 3);
+    assert_eq!(tree.num_levels(), 3);
 }

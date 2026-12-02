@@ -26,13 +26,13 @@ Read from the files named under *Code*.
 
 ## Blast radius
 - [public-api](public-api.md) — the README's Quick Start and API section restate signatures and defaults by hand.
-- [tile-body-format](tile-body-format.md) — the README ("Encode/Decode JP2 file format and raw J2K codestreams", "following ITU-T T.800") and the changelog ("Full JPEG 2000 Part 1 encode/decode") describe a conforming codec; the published versions are not one. Tracked: #1.
+- [tile-body-format](tile-body-format.md) — the changelog of 0.1.0 ("Full JPEG 2000 Part 1 encode/decode") describes a conforming codec; the published versions are not one. Tracked: #1. Since #3 the README's Status section and the changelog's Unreleased section say what `decode` reads and that `encode` is withdrawn.
 - [ci](ci.md) — `rust-version` is tested there and nowhere else.
-- [parallel-tile-encoding](parallel-tile-encoding.md) — `rayon` is not optional.
 - [reference-comparison](reference-comparison.md) — excluding the fixtures leaves `tests/phase11_compat.rs` and `tests/reference_fixtures.rs` in the package unable to run.
 
 ## Known holes / open
 - The README's License section says "Apache-2.0"; the manifest and `LICENSE.md` say `MIT OR Apache-2.0`.
-- The README's feature list includes lossless compression, reduced-resolution decoding and region-of-interest decoding; see [block-coding](block-coding.md), [reduced-resolution-decoding](reduced-resolution-decoding.md) and [region-decoding](region-decoding.md) for what each does today.
+- `rayon` is an unconditional dependency that nothing in `src/` uses; only `tests/phase12_threads.rs` calls it. Whether to drop it is not decided.
+- justpdf ships a wasm binding that depends on this crate (kihyun1998/justpdf#230, 2026-10-06); whether rayon's pool works on that target was not checked.
 - Making every module private would be a breaking change by the letter; who besides justpdf depends on the internals is unknown.
 - `roadmap.md` marked all twelve phases done and was deleted after `c407601` (`git show c407601:roadmap.md`). It was a plan written before the code and updated by hand; several notes here record where it and the code differ.

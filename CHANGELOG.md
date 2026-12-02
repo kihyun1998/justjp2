@@ -5,6 +5,43 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- `decode` reads standard JPEG 2000 Part 1 codestreams: the tile body is read
+  as T.800 packets (tag trees, `Lblock` lengths, the pass-count code of
+  Table B.4, quality layers), code-blocks are placed by tile-component,
+  resolution, sub-band and precinct coordinates, and the block coder follows
+  the stripe scan and contexts of Annex D. Single-tile, single-tile-part,
+  reversible (5/3, RCT), LRCP, default-precinct codestreams decode exactly,
+  as J2K or JP2.
+- `decode` refuses what it does not read yet (the irreversible transform,
+  several tiles or tile-parts, other progression orders, precinct sizes,
+  SOP/EPH, code-block style flags, sub-sampling, image offsets, COC, QCC,
+  RGN, POC and PPM/PPT markers, and a JP2 palette, component mapping or
+  channel definition box) with `Jp2Error::UnsupportedFeature`.
+- `decode_with_reduce` with `reduce > 0` returns `Jp2Error::UnsupportedFeature`.
+- `encode` returns `Jp2Error::UnsupportedFeature` until a conforming encoder
+  exists.
+
+### Fixed
+
+- Reversible decoding is exact; it was off by one per coefficient
+  (midpoint reconstruction at the last bit-plane).
+- The 5/3 inverse transform uses the periodic symmetric extension and the
+  coordinate parity of T.800 Annex F, and runs rows before columns.
+- Sign, magnitude-refinement and HH zero-coding contexts follow Tables D.1,
+  D.3 and D.4.
+
+### Removed
+
+- The private tile body written by 0.1.x, and the functions that wrote it:
+  `tcd::encode_tile`, `j2k::j2k_encode`, `j2k::j2k_encode_tiled`,
+  `jp2::jp2_encode`. Files written by 0.1.x no longer decode.
+- `t2::encode_packet` and `t2::decode_packet`, which used a non-standard
+  packet header.
+
 ## [0.1.1] - 2026-03-20
 
 ### Changed

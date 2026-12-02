@@ -84,6 +84,16 @@ fn inalign_skips_padding() {
 }
 
 #[test]
+fn inalign_after_ff_consumes_the_stuffed_byte() {
+    let data = [0xFF, 0x00, 0x42];
+    let mut r = BioReader::new(&data);
+    assert_eq!(r.read(8).unwrap(), 0xFF);
+    r.inalign().unwrap();
+    assert_eq!(r.numbytes(), 2);
+    assert_eq!(r.read(8).unwrap(), 0x42);
+}
+
+#[test]
 fn bit_stuffing_after_ff() {
     // 0xFF 바이트를 쓰면 다음 바이트는 7비트만 사용
     let mut w = BioWriter::new();

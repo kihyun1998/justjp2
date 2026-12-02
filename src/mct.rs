@@ -41,9 +41,9 @@ pub fn rct_inverse(c0: &mut [i32], c1: &mut [i32], c2: &mut [i32]) {
         let y = c0[i];
         let cb = c1[i];
         let cr = c2[i];
-        let g = y - ((cb + cr) >> 2);
-        let r = cr + g;
-        let b = cb + g;
+        let g = y.wrapping_sub(cb.wrapping_add(cr) >> 2);
+        let r = cr.wrapping_add(g);
+        let b = cb.wrapping_add(g);
         c0[i] = r;
         c1[i] = g;
         c2[i] = b;

@@ -7,23 +7,19 @@ Decoding at a lower resolution by discarding the finest `reduce` wavelet levels 
 **None.**
 
 ## Design model
-Read from the source only.
-- `tcd::decode_tile` clamps `reduce` to the number of decomposition levels, runs the inverse transform with `num_decomp - reduce` as its level count, then copies the top-left `resolution_size(width, height, reduce)` rectangle of the full-size buffer.
-- Every code-block is still entropy-decoded, including those of the discarded bands; the saving is only in the inverse transform.
-- `j2k::j2k_decode_with_reduce` sizes the output with `tcd::resolution_size` and places each tile at `tile_reduced_origin`, which halves the tile origin with the same ceiling rule.
-- Input bound: `reduce` is caller-supplied and clamped; the buffers are still allocated at full size first.
+Read from the source, 2026-12-02. **Not built.** `lib::decode_with_reduce` returns `UnsupportedFeature` for JP2 input with `reduce > 0`, and `j2k::j2k_decode_with_reduce` does for J2K; `reduce == 0` is a full decode.
+- What a reduced decode needs is in place: `tcd::resolution_rect` gives resolution `r`'s rectangle by B-14, and `dwt::dwt53_inverse_2d_at` undoes the coarsest levels first, so running it for fewer levels leaves resolution `NL − reduce` at the buffer's top-left.
 
 ## Code
-- `src/tcd.rs — decode_tile` (the `reduce` branches), `resolution_size`
-- `src/j2k.rs — j2k_decode_with_reduce`, `tile_reduced_origin`
 - `src/lib.rs — decode_with_reduce`
-- Tests: `tests/phase9_j2k.rs — reduce_resolution_decode`
+- `src/j2k.rs — j2k_decode_with_reduce`
+- Tests: `tests/phase9_j2k.rs — reduced_resolution_is_refused`, `tests/phase11_api.rs — reduced_resolution_is_unsupported`
 
 ## Reference behaviour
 **None.**
 
 ## Cross-cutting invariants
-- [subband-layout](../invariant/subband-layout.md) — the copy assumes the LL band of level `reduce` sits at the top-left with the full component width as stride.
+- [subband-layout](../invariant/subband-layout.md) — a reduced decode would read the lower resolution from the top-left of the buffer, stride the tile-component width.
 
 ## Blast radius
 - [wavelet-transform](wavelet-transform.md) — the partial inverse depends on which levels the inverse 2D transform undoes when given a smaller level count on the same buffer.
@@ -31,6 +27,4 @@ Read from the source only.
 - [colour-transform](colour-transform.md) — the inverse colour transform runs after the crop, on the reduced buffers.
 
 ## Known holes / open
-- JP2 input ignores `reduce` (see [public-api](public-api.md)); only raw J2K honours it.
-- `dwt::dwt53_inverse_2d(data, w, h, levels)` builds its size list from the full size downward and stops after `levels` entries, so with a smaller `levels` it inverts the *finest* levels' rectangles, not the coarsest ones the reduced image needs. Read from the source, not run; the one test asserts only the output dimensions and sample count, never a sample value.
-- Reduced output with more than one tile is untested.
+- Not built. Tracked: #5.

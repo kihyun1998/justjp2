@@ -1,9 +1,10 @@
-/// Tier-1 EBCOT block coder (ITU-T T.800 Annex D)
-///
-/// Per-pixel flag-based implementation for clarity.
-/// Implements significance propagation, magnitude refinement, and cleanup passes
-/// using MQ arithmetic coding.
+//! Tier-1 EBCOT block coder (ITU-T T.800 Annex D)
+//!
+//! Per-pixel flag-based implementation for clarity.
+//! Implements significance propagation, magnitude refinement, and cleanup passes
+//! using MQ arithmetic coding, each pass in the stripe scan of Annex D.1.
 
+use crate::error::{Jp2Error, Result};
 use crate::mqc::{MqcDecoder, MqcEncoder};
 
 // ── Context label offsets (Table D.1 / D.2 / D.3) ──
@@ -14,6 +15,9 @@ pub const T1_CTXNO_MAG: usize = 14; // 3 contexts (14-16)
 pub const T1_CTXNO_AGG: usize = 17; // 1 context
 pub const T1_CTXNO_UNI: usize = 18; // 1 context
 pub const T1_NUMCTXS: usize = 19;
+
+/// The most bit-planes [`T1::decode_cblk`] decodes in one code-block.
+pub const MAX_BITPLANES: u32 = 30;
 
 // ── Code-block style flags ──
 
@@ -70,13 +74,6 @@ pub struct CblkPass {
     /// Pass type: 0 = significance propagation, 1 = magnitude refinement, 2 = cleanup.
     pub pass_type: u8,
 }
-
-// ── Sign-context LUT (Table D.3) ──
-// Index: 8 bits built from (sig_N, sign_N, sig_E, sign_E, sig_S, sign_S, sig_W, sign_W)
-// bit7=sig_N, bit6=sign_N, bit5=sig_E, bit4=sign_E, bit3=sig_S, bit2=sign_S, bit1=sig_W, bit0=sign_W
-//
-// We compute SC context and sign prediction bit (SPB) on the fly from the
-// contribution rules in ITU-T T.800 Table D.3.
 
 // ── T1 state ──
 
@@ -195,82 +192,26 @@ impl T1 {
         let sig_s = self.flags[fi + s].significant as u32;
         let sig_w = self.flags[fi - 1].significant as u32;
         let sig_e = self.flags[fi + 1].significant as u32;
-        let sig_nw = self.flags[fi - s - 1].significant as u32;
-        let sig_ne = self.flags[fi - s + 1].significant as u32;
-        let sig_sw = self.flags[fi + s - 1].significant as u32;
-        let sig_se = self.flags[fi + s + 1].significant as u32;
+        let sum_d = self.flags[fi - s - 1].significant as u32
+            + self.flags[fi - s + 1].significant as u32
+            + self.flags[fi + s - 1].significant as u32
+            + self.flags[fi + s + 1].significant as u32;
 
         let ctx = match orient {
-            Orient::LL | Orient::LH => {
-                let sum_h = sig_w + sig_e;
-                let sum_v = sig_n + sig_s;
-                let sum_d = sig_nw + sig_ne + sig_sw + sig_se;
-                if sum_h == 2 {
-                    8
-                } else if sum_h == 1 && sum_v >= 1 {
-                    7
-                } else if sum_h == 1 && sum_d >= 1 {
-                    6
-                } else if sum_h == 1 {
-                    5
-                } else if sum_v == 2 {
-                    4
-                } else if sum_v == 1 {
-                    3
-                } else if sum_d >= 2 {
-                    2
-                } else if sum_d == 1 {
-                    1
-                } else {
-                    0
-                }
-            }
-            Orient::HL => {
-                // Swap H and V roles compared to LL/LH
-                let sum_h = sig_n + sig_s; // vertical becomes "horizontal" role
-                let sum_v = sig_w + sig_e; // horizontal becomes "vertical" role
-                let sum_d = sig_nw + sig_ne + sig_sw + sig_se;
-                if sum_h == 2 {
-                    8
-                } else if sum_h == 1 && sum_v >= 1 {
-                    7
-                } else if sum_h == 1 && sum_d >= 1 {
-                    6
-                } else if sum_h == 1 {
-                    5
-                } else if sum_v == 2 {
-                    4
-                } else if sum_v == 1 {
-                    3
-                } else if sum_d >= 2 {
-                    2
-                } else if sum_d == 1 {
-                    1
-                } else {
-                    0
-                }
-            }
+            Orient::LL | Orient::LH => zc_ctx_hv(sig_w + sig_e, sig_n + sig_s, sum_d),
+            Orient::HL => zc_ctx_hv(sig_n + sig_s, sig_w + sig_e, sum_d),
             Orient::HH => {
                 let sum_hv = sig_n + sig_s + sig_e + sig_w;
-                let sum_d = sig_nw + sig_ne + sig_sw + sig_se;
-                if sum_hv >= 3 {
-                    8
-                } else if sum_hv == 2 && sum_d >= 1 {
-                    7
-                } else if sum_hv == 2 {
-                    6
-                } else if sum_hv == 1 && sum_d >= 2 {
-                    5
-                } else if sum_hv == 1 && sum_d == 1 {
-                    4
-                } else if sum_hv == 1 {
-                    3
-                } else if sum_d >= 2 {
-                    2
-                } else if sum_d == 1 {
-                    1
-                } else {
-                    0
+                match (sum_d, sum_hv) {
+                    (d, _) if d >= 3 => 8,
+                    (2, hv) if hv >= 1 => 7,
+                    (2, _) => 6,
+                    (1, hv) if hv >= 2 => 5,
+                    (1, 1) => 4,
+                    (1, _) => 3,
+                    (_, hv) if hv >= 2 => 2,
+                    (_, 1) => 1,
+                    _ => 0,
                 }
             }
         };
@@ -278,19 +219,13 @@ impl T1 {
         T1_CTXNO_ZC + ctx
     }
 
-    /// Sign-coding context and sign prediction bit (Table D.3).
+    /// Sign-coding context and sign prediction bit (Tables D.2 and D.3).
     ///
-    /// Returns (context_index, spb) where spb is the sign prediction bit
-    /// (0 = predict positive, 1 = predict negative). The actual sign bit
-    /// to encode is `actual_sign XOR spb`.
+    /// Returns (context_index, xor_bit). The decoded sign bit is the arithmetic
+    /// decoder's output XOR `xor_bit`; the encoder codes `sign XOR xor_bit`.
     pub fn get_sc_ctx_and_spb(&self, x: u32, y: u32) -> (usize, u32) {
         let fi = self.fi(x, y);
         let s = self.flags_stride;
-
-        // Contribution for each direction:
-        //  +1 if neighbor is significant and positive
-        //  -1 if neighbor is significant and negative
-        //   0 if neighbor is not significant
 
         let contrib = |f: &CoeffFlags| -> i32 {
             if !f.significant {
@@ -302,62 +237,33 @@ impl T1 {
             }
         };
 
-        // Horizontal contribution
-        let h = contrib(&self.flags[fi - 1]) + contrib(&self.flags[fi + 1]);
-        // Vertical contribution
-        let v = contrib(&self.flags[fi - s]) + contrib(&self.flags[fi + s]);
+        let h = (contrib(&self.flags[fi - 1]) + contrib(&self.flags[fi + 1])).signum();
+        let v = (contrib(&self.flags[fi - s]) + contrib(&self.flags[fi + s])).signum();
 
-        // Table D.3: map (h, v) to (context, sign prediction)
-        // h_contrib in {-2,-1,0,1,2}, v_contrib in {-2,-1,0,1,2}
-
-        let (ctx_offset, xor_bit) = match (h, v) {
-            (h, v) if h > 0 && v > 0 => (4, 0u32),
-            (h, 0) if h > 0 => (3, 0),
-            (0, v) if v > 0 => (3, 0),
-            (0, 0) => (0, 0),
-            (h, v) if h < 0 && v < 0 => (4, 1),
-            (h, 0) if h < 0 => (3, 1),
-            (0, v) if v < 0 => (3, 1),
-            // Mixed signs: one positive, one negative (or one zero)
-            (h, v) if h > 0 && v < 0 => (2, 0),
-            (h, v) if h >= 0 && v < 0 => (1, 0),
-            (h, v) if h < 0 && v > 0 => (2, 1),
-            (h, v) if h < 0 && v >= 0 => (1, 1),
-            // Remaining: h > 0, v < 0 and h < 0, v > 0 already covered
-            // h == 0 cases covered, h > 0 v > 0, h < 0 v < 0 covered
-            _ => {
-                // This handles edge cases with magnitude 2 mixed
-                if h + v >= 0 {
-                    (1, 0)
-                } else {
-                    (1, 1)
-                }
-            }
+        let (label, xor_bit) = match (h, v) {
+            (1, 1) => (13, 0u32),
+            (1, 0) => (12, 0),
+            (1, -1) => (11, 0),
+            (0, 1) => (10, 0),
+            (0, 0) => (9, 0),
+            (0, -1) => (10, 1),
+            (-1, 1) => (11, 1),
+            (-1, 0) => (12, 1),
+            _ => (13, 1),
         };
 
-        (T1_CTXNO_SC + ctx_offset, xor_bit)
+        (T1_CTXNO_SC + label - 9, xor_bit)
     }
 
     /// Magnitude refinement context (Table D.4).
     pub fn get_mag_ctx(&self, x: u32, y: u32) -> usize {
         let fi = self.fi(x, y);
-        let s = self.flags_stride;
-
-        let has_sig_neighbor = self.flags[fi - s - 1].significant
-            || self.flags[fi - s].significant
-            || self.flags[fi - s + 1].significant
-            || self.flags[fi - 1].significant
-            || self.flags[fi + 1].significant
-            || self.flags[fi + s - 1].significant
-            || self.flags[fi + s].significant
-            || self.flags[fi + s + 1].significant;
-
-        if !has_sig_neighbor {
-            T1_CTXNO_MAG // 14
-        } else if !self.flags[fi].refined {
-            T1_CTXNO_MAG + 1 // 15 — first refinement
+        if self.flags[fi].refined {
+            T1_CTXNO_MAG + 2
+        } else if self.has_significant_neighbor(x, y) {
+            T1_CTXNO_MAG + 1
         } else {
-            T1_CTXNO_MAG + 2 // 16 — subsequent refinements
+            T1_CTXNO_MAG
         }
     }
 
@@ -389,17 +295,26 @@ impl T1 {
         mqc.setstate(T1_CTXNO_ZC, 0, 4);
     }
 
+    fn stripe_order(&self) -> Vec<(u32, u32)> {
+        let mut order = Vec::with_capacity((self.w * self.h) as usize);
+        for y0 in (0..self.h).step_by(4) {
+            let y1 = (y0 + 4).min(self.h);
+            for x in 0..self.w {
+                for y in y0..y1 {
+                    order.push((x, y));
+                }
+            }
+        }
+        order
+    }
+
     // ── Encode ──
 
     /// Encode a code-block. Returns encoded bytes and per-pass information.
     ///
     /// `cblksty` controls coding modes (BYPASS, RESET, TERMALL, etc.).
     /// Pass `CblkStyle::empty()` for default (MQC-only, no termination).
-    pub fn encode_cblk(
-        &mut self,
-        orient: Orient,
-        cblksty: CblkStyle,
-    ) -> (Vec<u8>, Vec<CblkPass>) {
+    pub fn encode_cblk(&mut self, orient: Orient, cblksty: CblkStyle) -> (Vec<u8>, Vec<CblkPass>) {
         let numbps = self.get_numbps();
         if numbps == 0 {
             return (Vec::new(), Vec::new());
@@ -486,9 +401,19 @@ impl T1 {
     /// `num_passes` — total number of coding passes to decode
     /// `orient` — subband orientation
     /// `roishift` — ROI bit shift (usually 0)
-    /// `numbps` — number of significant bit-planes
+    /// `numbps` — number of bit-planes coded for this block (Mb minus the zero bit-planes)
     /// `cblksty` — code-block style flags (BYPASS, RESET, TERMALL, etc.)
     /// `pass_rates` — per-pass cumulative byte offsets (required for TERMALL; ignored otherwise)
+    ///
+    /// The decoded values follow T.800 E.1.2.2 with r = 1/2: a coefficient
+    /// whose every bit-plane was decoded is exact, and one whose lowest decoded
+    /// bit-plane is `b > 0` is reconstructed half-way into the interval left
+    /// open below it.
+    ///
+    /// # Errors
+    /// `InvalidData` when `numbps + roishift` exceeds [`MAX_BITPLANES`], the most a
+    /// sign-magnitude `i32` sample can carry with the half-step this needs.
+    #[allow(clippy::too_many_arguments)]
     pub fn decode_cblk(
         &mut self,
         data: &[u8],
@@ -498,14 +423,19 @@ impl T1 {
         numbps: u32,
         cblksty: CblkStyle,
         pass_rates: &[usize],
-    ) {
-        if num_passes == 0 || numbps == 0 {
-            return;
-        }
-
+    ) -> Result<()> {
         self.reset_flags();
         for d in &mut self.data {
             *d = 0;
+        }
+        if num_passes == 0 || numbps == 0 {
+            return Ok(());
+        }
+        if numbps.saturating_add(roishift) > MAX_BITPLANES {
+            return Err(Jp2Error::InvalidData(format!(
+                "code-block has {} bit-planes, more than {MAX_BITPLANES}",
+                numbps.saturating_add(roishift)
+            )));
         }
 
         let termall = cblksty.contains(CblkStyle::TERMALL);
@@ -513,11 +443,15 @@ impl T1 {
 
         // For TERMALL, each pass is a separate segment.
         // pass_rates[i] = cumulative end offset for pass i.
+        let segment = |start: usize, end: usize| -> &[u8] {
+            let end = end.min(data.len());
+            &data[start.min(end)..end]
+        };
         let mut seg_start = 0usize;
 
         let mut mqc = if termall && !pass_rates.is_empty() {
             let seg_end = pass_rates[0];
-            let d = MqcDecoder::new(&data[..seg_end]);
+            let d = MqcDecoder::new(segment(0, seg_end));
             seg_start = seg_end;
             d
         } else {
@@ -525,13 +459,14 @@ impl T1 {
         };
         Self::init_mqc_contexts_dec(&mut mqc);
 
+        let order = self.stripe_order();
         let mut passtype: u8 = 2;
         let mut bpno = roishift + numbps - 1;
 
         for p in 0..num_passes {
             match passtype {
-                0 => self.dec_sigpass_mqc(&mut mqc, bpno, orient),
-                1 => self.dec_refpass_mqc(&mut mqc, bpno),
+                0 => self.dec_sigpass(&mut mqc, bpno, orient, &order),
+                1 => self.dec_refpass(&mut mqc, bpno, &order),
                 2 => self.dec_clnpass(&mut mqc, bpno, orient),
                 _ => unreachable!(),
             }
@@ -541,7 +476,7 @@ impl T1 {
                 let next_pass = (p + 1) as usize;
                 if next_pass < num_passes as usize && next_pass < pass_rates.len() {
                     let seg_end = pass_rates[next_pass];
-                    mqc = MqcDecoder::new(&data[seg_start..seg_end]);
+                    mqc = MqcDecoder::new(segment(seg_start, seg_end));
                     Self::init_mqc_contexts_dec(&mut mqc);
                     seg_start = seg_end;
                 }
@@ -561,69 +496,58 @@ impl T1 {
                 bpno -= 1;
             }
         }
+
+        for d in &mut self.data {
+            let sign = *d & (1u32 << 31);
+            *d = sign | ((*d & 0x7FFF_FFFF) >> 1);
+        }
+        Ok(())
     }
 
     // ── Significance Propagation Pass (encoder) ──
 
     fn enc_sigpass(&mut self, mqc: &mut MqcEncoder, bpno: u32, orient: Orient) {
-        let w = self.w;
-        let h = self.h;
-
-        for y in 0..h {
-            for x in 0..w {
-                let fi = self.fi(x, y);
-                if self.flags[fi].significant || self.flags[fi].visited {
-                    continue;
-                }
-                if !self.has_significant_neighbor(x, y) {
-                    continue;
-                }
-
-                let di = self.di(x, y);
-                let mag = self.data[di] & 0x7FFF_FFFF;
-                let bit = (mag >> bpno) & 1;
-
-                let ctx = self.get_zc_ctx(x, y, orient);
-                mqc.encode(ctx, bit);
-
-                if bit == 1 {
-                    let sign = if self.data[di] & (1 << 31) != 0 {
-                        1u32
-                    } else {
-                        0u32
-                    };
-                    let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
-                    mqc.encode(sc_ctx, sign ^ spb);
-                    self.update_flags(x, y, sign != 0);
-                }
-
-                self.flags[fi].visited = true;
+        for (x, y) in self.stripe_order() {
+            let fi = self.fi(x, y);
+            if self.flags[fi].significant || !self.has_significant_neighbor(x, y) {
+                continue;
             }
+
+            let di = self.di(x, y);
+            let mag = self.data[di] & 0x7FFF_FFFF;
+            let bit = (mag >> bpno) & 1;
+
+            let ctx = self.get_zc_ctx(x, y, orient);
+            mqc.encode(ctx, bit);
+
+            if bit == 1 {
+                let sign = self.data[di] >> 31;
+                let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
+                mqc.encode(sc_ctx, sign ^ spb);
+                self.update_flags(x, y, sign != 0);
+            }
+
+            self.flags[fi].visited = true;
         }
     }
 
     // ── Magnitude Refinement Pass (encoder) ──
 
     fn enc_refpass(&mut self, mqc: &mut MqcEncoder, bpno: u32) {
-        let w = self.w;
-        let h = self.h;
-
-        for y in 0..h {
-            for x in 0..w {
-                let fi = self.fi(x, y);
-                if !self.flags[fi].significant || self.flags[fi].visited {
-                    continue;
-                }
-
-                let di = self.di(x, y);
-                let mag = self.data[di] & 0x7FFF_FFFF;
-                let bit = (mag >> bpno) & 1;
-
-                let ctx = self.get_mag_ctx(x, y);
-                mqc.encode(ctx, bit);
-
-                self.flags[fi].refined = true;
+        for (x, y) in self.stripe_order() {
+            let fi = self.fi(x, y);
+            if !self.flags[fi].significant || self.flags[fi].visited {
+                continue;
             }
+
+            let di = self.di(x, y);
+            let mag = self.data[di] & 0x7FFF_FFFF;
+            let bit = (mag >> bpno) & 1;
+
+            let ctx = self.get_mag_ctx(x, y);
+            mqc.encode(ctx, bit);
+
+            self.flags[fi].refined = true;
         }
     }
 
@@ -633,87 +557,40 @@ impl T1 {
         let w = self.w;
         let h = self.h;
 
-        // Process in vertical strips of 4
         let mut y = 0u32;
         while y < h {
             let strip_h = std::cmp::min(4, h - y);
 
             for x in 0..w {
-                // Check if we can do aggregation for this strip of 4
-                if strip_h == 4 {
-                    // Check if all 4 are non-significant and not visited,
-                    // and none have significant neighbors
-                    let mut all_clear = true;
+                if strip_h == 4 && self.run_mode_eligible(x, y) {
+                    let mut first_nz = 4u32;
                     for dy in 0..4 {
-                        let fi = self.fi(x, y + dy);
-                        if self.flags[fi].significant
-                            || self.flags[fi].visited
-                            || self.has_significant_neighbor(x, y + dy)
-                        {
-                            all_clear = false;
+                        let mag = self.data[self.di(x, y + dy)] & 0x7FFF_FFFF;
+                        if (mag >> bpno) & 1 != 0 {
+                            first_nz = dy;
                             break;
                         }
                     }
 
-                    if all_clear {
-                        // Check if all 4 bits are zero
-                        let mut all_zero = true;
-                        let mut first_nz = 4u32;
-                        for dy in 0..4 {
-                            let di = self.di(x, y + dy);
-                            let mag = self.data[di] & 0x7FFF_FFFF;
-                            if (mag >> bpno) & 1 != 0 {
-                                if first_nz == 4 {
-                                    first_nz = dy;
-                                }
-                                all_zero = false;
-                            }
-                        }
-
-                        // Encode aggregation bit
-                        mqc.encode(T1_CTXNO_AGG, if all_zero { 0 } else { 1 });
-
-                        if all_zero {
-                            // Skip all 4 — clear visited flags
-                            for dy in 0..4 {
-                                let fi = self.fi(x, y + dy);
-                                self.flags[fi].visited = false;
-                            }
-                            continue;
-                        }
-
-                        // Encode run length (which of the 4 is first non-zero)
-                        mqc.encode(T1_CTXNO_UNI, (first_nz >> 1) & 1);
-                        mqc.encode(T1_CTXNO_UNI, first_nz & 1);
-
-                        // The first non-zero is known to be significant — encode its sign
-                        {
-                            let di = self.di(x, y + first_nz);
-                            let sign = if self.data[di] & (1 << 31) != 0 {
-                                1u32
-                            } else {
-                                0u32
-                            };
-                            let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y + first_nz);
-                            mqc.encode(sc_ctx, sign ^ spb);
-                            self.update_flags(x, y + first_nz, sign != 0);
-                        }
-
-                        // Mark up to first_nz as done, continue rest normally
-                        for dy in 0..=first_nz {
-                            let fi = self.fi(x, y + dy);
-                            self.flags[fi].visited = false;
-                        }
-
-                        // Process remaining in the strip after first_nz
-                        for dy in (first_nz + 1)..4 {
-                            self.enc_clnpass_step(mqc, bpno, orient, x, y + dy);
-                        }
+                    mqc.encode(T1_CTXNO_AGG, u32::from(first_nz < 4));
+                    if first_nz == 4 {
                         continue;
                     }
+
+                    mqc.encode(T1_CTXNO_UNI, (first_nz >> 1) & 1);
+                    mqc.encode(T1_CTXNO_UNI, first_nz & 1);
+
+                    let sign = self.data[self.di(x, y + first_nz)] >> 31;
+                    let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y + first_nz);
+                    mqc.encode(sc_ctx, sign ^ spb);
+                    self.update_flags(x, y + first_nz, sign != 0);
+
+                    for dy in (first_nz + 1)..4 {
+                        self.enc_clnpass_step(mqc, bpno, orient, x, y + dy);
+                    }
+                    continue;
                 }
 
-                // Non-aggregation: process each row in the strip
                 for dy in 0..strip_h {
                     self.enc_clnpass_step(mqc, bpno, orient, x, y + dy);
                 }
@@ -722,6 +599,13 @@ impl T1 {
         }
 
         self.clear_visited();
+    }
+
+    fn run_mode_eligible(&self, x: u32, y: u32) -> bool {
+        (0..4).all(|dy| {
+            let f = self.flags[self.fi(x, y + dy)];
+            !f.significant && !f.visited && !self.has_significant_neighbor(x, y + dy)
+        })
     }
 
     /// Single coefficient step for cleanup pass (encoder).
@@ -734,15 +618,7 @@ impl T1 {
         y: u32,
     ) {
         let fi = self.fi(x, y);
-
-        if self.flags[fi].significant {
-            // Already significant — nothing to code in cleanup
-            self.flags[fi].visited = false;
-            return;
-        }
-        if self.flags[fi].visited {
-            // Was coded in sigpass
-            self.flags[fi].visited = false;
+        if self.flags[fi].significant || self.flags[fi].visited {
             return;
         }
 
@@ -754,168 +630,92 @@ impl T1 {
         mqc.encode(ctx, bit);
 
         if bit == 1 {
-            let sign = if self.data[di] & (1 << 31) != 0 {
-                1u32
-            } else {
-                0u32
-            };
+            let sign = self.data[di] >> 31;
             let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
             mqc.encode(sc_ctx, sign ^ spb);
             self.update_flags(x, y, sign != 0);
         }
     }
 
-    // ── Significance Propagation Pass (decoder) ──
+    //
 
-    fn dec_sigpass_mqc(&mut self, mqc: &mut MqcDecoder, bpno: u32, orient: Orient) {
-        let w = self.w;
-        let h = self.h;
-        let one = 1u32 << bpno;
-        let half = one >> 1;
-        let oneplushalf = one | half;
+    fn dec_newly_significant(&mut self, mqc: &mut MqcDecoder, bpno: u32, x: u32, y: u32) {
+        let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
+        let sign = (mqc.decode(sc_ctx) ^ spb) != 0;
+        let di = self.di(x, y);
+        let oneplushalf = (2u32 << bpno) | (1u32 << bpno);
+        self.data[di] = (u32::from(sign) << 31) | oneplushalf;
+        self.update_flags(x, y, sign);
+    }
 
-        for y in 0..h {
-            for x in 0..w {
-                let fi = self.fi(x, y);
-                if self.flags[fi].significant || self.flags[fi].visited {
-                    continue;
-                }
-                if !self.has_significant_neighbor(x, y) {
-                    continue;
-                }
-
-                let ctx = self.get_zc_ctx(x, y, orient);
-                let bit = mqc.decode(ctx);
-
-                if bit != 0 {
-                    let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
-                    let sign_bit = mqc.decode(sc_ctx);
-                    let sign = (sign_bit ^ spb) != 0;
-
-                    let di = self.di(x, y);
-                    self.data[di] = if sign { 1u32 << 31 } else { 0 } | oneplushalf;
-                    self.update_flags(x, y, sign);
-                }
-
-                self.flags[fi].visited = true;
+    fn dec_sigpass(
+        &mut self,
+        mqc: &mut MqcDecoder,
+        bpno: u32,
+        orient: Orient,
+        order: &[(u32, u32)],
+    ) {
+        for &(x, y) in order {
+            let fi = self.fi(x, y);
+            if self.flags[fi].significant || !self.has_significant_neighbor(x, y) {
+                continue;
             }
+
+            let ctx = self.get_zc_ctx(x, y, orient);
+            if mqc.decode(ctx) != 0 {
+                self.dec_newly_significant(mqc, bpno, x, y);
+            }
+            self.flags[fi].visited = true;
         }
     }
 
-    // ── Magnitude Refinement Pass (decoder) ──
-
-    fn dec_refpass_mqc(&mut self, mqc: &mut MqcDecoder, bpno: u32) {
-        let w = self.w;
-        let h = self.h;
-        let one = 1u32 << bpno;
-        let poshalf = one >> 1;
-
-        for y in 0..h {
-            for x in 0..w {
-                let fi = self.fi(x, y);
-                if !self.flags[fi].significant || self.flags[fi].visited {
-                    continue;
-                }
-
-                let ctx = self.get_mag_ctx(x, y);
-                let bit = mqc.decode(ctx);
-
-                let di = self.di(x, y);
-                let sign_bit = self.data[di] & (1u32 << 31);
-                let mut mag = self.data[di] & 0x7FFF_FFFF;
-
-                if bit != 0 {
-                    mag += poshalf;
-                } else {
-                    mag -= poshalf;
-                }
-
-                self.data[di] = sign_bit | mag;
-                self.flags[fi].refined = true;
+    fn dec_refpass(&mut self, mqc: &mut MqcDecoder, bpno: u32, order: &[(u32, u32)]) {
+        let half = 1u32 << bpno;
+        for &(x, y) in order {
+            let fi = self.fi(x, y);
+            if !self.flags[fi].significant || self.flags[fi].visited {
+                continue;
             }
+
+            let ctx = self.get_mag_ctx(x, y);
+            let bit = mqc.decode(ctx);
+
+            let di = self.di(x, y);
+            let sign = self.data[di] & (1u32 << 31);
+            let mag = self.data[di] & 0x7FFF_FFFF;
+            let mag = if bit != 0 { mag + half } else { mag - half };
+            self.data[di] = sign | mag;
+            self.flags[fi].refined = true;
         }
     }
-
-    // ── Cleanup Pass (decoder) ──
 
     fn dec_clnpass(&mut self, mqc: &mut MqcDecoder, bpno: u32, orient: Orient) {
         let w = self.w;
         let h = self.h;
-        let one = 1u32 << bpno;
-        let half = one >> 1;
-        let oneplushalf = one | half;
 
         let mut y = 0u32;
         while y < h {
             let strip_h = std::cmp::min(4, h - y);
 
             for x in 0..w {
-                if strip_h == 4 {
-                    // Check aggregation eligibility
-                    let mut all_clear = true;
-                    for dy in 0..4 {
-                        let fi = self.fi(x, y + dy);
-                        if self.flags[fi].significant
-                            || self.flags[fi].visited
-                            || self.has_significant_neighbor(x, y + dy)
-                        {
-                            all_clear = false;
-                            break;
-                        }
-                    }
-
-                    if all_clear {
-                        let agg_bit = mqc.decode(T1_CTXNO_AGG);
-                        if agg_bit == 0 {
-                            // All four are zero
-                            for dy in 0..4 {
-                                let fi = self.fi(x, y + dy);
-                                self.flags[fi].visited = false;
-                            }
-                            continue;
-                        }
-
-                        // Decode run length
-                        let run_hi = mqc.decode(T1_CTXNO_UNI);
-                        let run_lo = mqc.decode(T1_CTXNO_UNI);
-                        let first_nz = (run_hi << 1) | run_lo;
-
-                        // Decode sign for first non-zero
-                        {
-                            let (sc_ctx, spb) =
-                                self.get_sc_ctx_and_spb(x, y + first_nz);
-                            let sign_bit = mqc.decode(sc_ctx);
-                            let sign = (sign_bit ^ spb) != 0;
-
-                            let di = self.di(x, y + first_nz);
-                            self.data[di] =
-                                if sign { 1u32 << 31 } else { 0 } | oneplushalf;
-                            self.update_flags(x, y + first_nz, sign);
-                        }
-
-                        for dy in 0..=first_nz {
-                            let fi = self.fi(x, y + dy);
-                            self.flags[fi].visited = false;
-                        }
-
-                        // Process rest of strip
-                        for dy in (first_nz + 1)..4 {
-                            self.dec_clnpass_step(
-                                mqc,
-                                bpno,
-                                orient,
-                                x,
-                                y + dy,
-                                oneplushalf,
-                            );
-                        }
+                if strip_h == 4 && self.run_mode_eligible(x, y) {
+                    if mqc.decode(T1_CTXNO_AGG) == 0 {
                         continue;
                     }
+                    let run_hi = mqc.decode(T1_CTXNO_UNI);
+                    let run_lo = mqc.decode(T1_CTXNO_UNI);
+                    let first_nz = (run_hi << 1) | run_lo;
+
+                    self.dec_newly_significant(mqc, bpno, x, y + first_nz);
+
+                    for dy in (first_nz + 1)..4 {
+                        self.dec_clnpass_step(mqc, bpno, orient, x, y + dy);
+                    }
+                    continue;
                 }
 
-                // Non-aggregation path
                 for dy in 0..strip_h {
-                    self.dec_clnpass_step(mqc, bpno, orient, x, y + dy, oneplushalf);
+                    self.dec_clnpass_step(mqc, bpno, orient, x, y + dy);
                 }
             }
             y += 4;
@@ -927,35 +727,34 @@ impl T1 {
     fn dec_clnpass_step(
         &mut self,
         mqc: &mut MqcDecoder,
-        _bpno: u32,
+        bpno: u32,
         orient: Orient,
         x: u32,
         y: u32,
-        oneplushalf: u32,
     ) {
         let fi = self.fi(x, y);
-
-        if self.flags[fi].significant {
-            self.flags[fi].visited = false;
-            return;
-        }
-        if self.flags[fi].visited {
-            self.flags[fi].visited = false;
+        if self.flags[fi].significant || self.flags[fi].visited {
             return;
         }
 
         let ctx = self.get_zc_ctx(x, y, orient);
-        let bit = mqc.decode(ctx);
-
-        if bit != 0 {
-            let (sc_ctx, spb) = self.get_sc_ctx_and_spb(x, y);
-            let sign_bit = mqc.decode(sc_ctx);
-            let sign = (sign_bit ^ spb) != 0;
-
-            let di = self.di(x, y);
-            self.data[di] = if sign { 1u32 << 31 } else { 0 } | oneplushalf;
-            self.update_flags(x, y, sign);
+        if mqc.decode(ctx) != 0 {
+            self.dec_newly_significant(mqc, bpno, x, y);
         }
+    }
+}
+
+fn zc_ctx_hv(h: u32, v: u32, d: u32) -> usize {
+    match (h, v, d) {
+        (2, _, _) => 8,
+        (1, v, _) if v >= 1 => 7,
+        (1, 0, d) if d >= 1 => 6,
+        (1, _, _) => 5,
+        (0, 2, _) => 4,
+        (0, 1, _) => 3,
+        (0, 0, d) if d >= 2 => 2,
+        (0, 0, 1) => 1,
+        _ => 0,
     }
 }
 
@@ -969,6 +768,45 @@ mod tests {
         assert_eq!(t.data.len(), 16);
         assert_eq!(t.flags.len(), 6 * 6);
         assert_eq!(t.flags_stride, 6);
+    }
+
+    #[test]
+    fn mag_context_after_the_first_refinement_is_16() {
+        let mut t = T1::new(3, 3);
+        let fi = t.fi(1, 1);
+        t.flags[fi].refined = true;
+        assert_eq!(t.get_mag_ctx(1, 1), T1_CTXNO_MAG + 2);
+        t.update_flags(0, 0, false);
+        assert_eq!(t.get_mag_ctx(1, 1), T1_CTXNO_MAG + 2);
+    }
+
+    #[test]
+    fn stripe_order_is_four_rows_column_by_column() {
+        let t = T1::new(3, 6);
+        let order = t.stripe_order();
+        assert_eq!(
+            order,
+            [
+                (0, 0),
+                (0, 1),
+                (0, 2),
+                (0, 3),
+                (1, 0),
+                (1, 1),
+                (1, 2),
+                (1, 3),
+                (2, 0),
+                (2, 1),
+                (2, 2),
+                (2, 3),
+                (0, 4),
+                (0, 5),
+                (1, 4),
+                (1, 5),
+                (2, 4),
+                (2, 5),
+            ]
+        );
     }
 
     #[test]

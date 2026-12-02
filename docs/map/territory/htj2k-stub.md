@@ -25,10 +25,9 @@ Read from the source only. **Nothing in `src/` calls this module** (2026-12-02);
 **None.**
 
 ## Blast radius
-- [codestream-framing](codestream-framing.md) — an HT codestream is not detected: CAP is skipped as an unknown segment and the style byte is dropped, so its blocks would be handed to the MQ-based coder.
+- [codestream-framing](codestream-framing.md) — an HT codestream is refused there with `UnsupportedFeature`: its code-block style bit `0x40` is refused, and so is CAP (`0xFF50`), a code outside T.800 Table A.2.
 - [block-coding](block-coding.md) — HT replaces the block coder per code-block; the dispatch point would be where the pipeline builds a `T1`.
 - [error-model](error-model.md) — the `String` error does not convert to `Jp2Error`.
 
 ## Known holes / open
 - No HT block decoding exists. The roadmap marks the step "✅ (stub + CAP marker)".
-- An HT input fails late and for an unrelated reason instead of with `UnsupportedFeature`.

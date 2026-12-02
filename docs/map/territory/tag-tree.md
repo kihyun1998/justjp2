@@ -1,16 +1,17 @@
 # tag-tree
 
 ## What it is
-The tag tree: a quad-tree of minima used in standard packet headers to code, per code-block, the layer of first inclusion and the number of missing bit-planes.
+The tag tree: a quad-tree of minima used in standard packet headers to code, per code-block, the layer of first inclusion and the number of missing bit-planes (T.800 B.10.2).
 
 ## Governing decisions
 **None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02).
 
 ## Design model
-Read from the source only. **Nothing in `encode` or `decode` calls this module**, and neither does `t2` (no `use crate::tgt` in `src/`, 2026-12-02); only `tests/phase1_tgt.rs` does.
-- `TgtTree::create(w, h)` allocates levels by halving with a ceiling until 1×1, all nodes in one `Vec` with a per-level start index.
+Read from the source and checked against T.800 (11/2015 edition) B.10.2, 2026-12-02. [packet-coding](packet-coding.md) holds two per precinct band.
+- `TgtTree::create(w, h)` allocates levels by halving with a ceiling until 1×1, all nodes in one `Vec` with a per-level start index; a zero dimension is taken as one.
 - Each node holds `value`, `low` (the lower bound known so far) and `known`.
-- `setvalue` writes a leaf and propagates the minimum upward; `encode` and `decode` take a leaf and a threshold and write or read bits through [bit-io](bit-io.md); `reset` clears the state.
+- `decode(bio, h, v, threshold)` walks root to leaf, reading only the bits needed to tell whether the leaf is below `threshold`, and resumes from what earlier calls learned. It returns `Some(value)` when the leaf is below the threshold and `None` when it is known only to be at least that.
+- `setvalue` and `encode` write a tree; nothing calls them now. `reset` clears `low` and `known`.
 - Input bound: the leaf grid size comes from the caller.
 
 ## Code
@@ -18,15 +19,14 @@ Read from the source only. **Nothing in `encode` or `decode` calls this module**
 - Tests: `tests/phase1_tgt.rs`
 
 ## Reference behaviour
-**None.** Tested by its own round trips only.
+- The example of T.800 Figure B.12 and its NOTE (bits `01111`, `001`, `101` for the first three leaves) decodes to 1, 3, 2 (`tests/phase1_tgt.rs — decodes_the_t800_figure_b12_example`, 2026-12-02).
 
 ## Cross-cutting invariants
 **None.**
 
 ## Blast radius
-- [packet-coding](packet-coding.md) — its intended and absent caller; the tree's state has to persist across the packets of a precinct, which the current stateless packet functions cannot hold.
-- [bit-io](bit-io.md) — bit order and stuffing of what it emits.
+- [packet-coding](packet-coding.md) — its caller; the tree's state persists across the packets of a precinct.
+- [bit-io](bit-io.md) — bit order and stuffing of what it reads.
 
 ## Known holes / open
-- Unused by the codec. Tracked: #1.
-- `encode` and `decode` were not read line by line in this run; that they emit the standard's bit sequence is unverified.
+- `encode` was checked only by round trips through `decode`, not against a reference bit sequence.

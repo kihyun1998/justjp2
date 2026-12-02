@@ -1,248 +1,217 @@
-/// Phase 3 — Tier-1 EBCOT block coder tests
+//! Phase 3 — Tier-1 EBCOT block coder tests
 
 use justjp2::t1::*;
 
 const NO_STYLE: CblkStyle = CblkStyle::empty();
 
-// ── ZC context tests ──
+fn zc(orient: Orient, neighbours: &[(u32, u32)]) -> usize {
+    let mut t = T1::new(3, 3);
+    for &(x, y) in neighbours {
+        t.update_flags(x, y, false);
+    }
+    t.get_zc_ctx(1, 1, orient) - T1_CTXNO_ZC
+}
+
+const N: (u32, u32) = (1, 0);
+const S: (u32, u32) = (1, 2);
+const W: (u32, u32) = (0, 1);
+const E: (u32, u32) = (2, 1);
+const NW: (u32, u32) = (0, 0);
+const NE: (u32, u32) = (2, 0);
+const SW: (u32, u32) = (0, 2);
+const SE: (u32, u32) = (2, 2);
 
 #[test]
-fn zc_context_no_neighbors() {
-    // No significant neighbors → context 0
-    let t = T1::new(4, 4);
-    let ctx = t.get_zc_ctx(1, 1, Orient::LL);
-    assert_eq!(ctx, T1_CTXNO_ZC); // 0
+fn zc_context_ll_and_lh_are_driven_by_horizontal_neighbours() {
+    for orient in [Orient::LL, Orient::LH] {
+        assert_eq!(zc(orient, &[]), 0);
+        assert_eq!(zc(orient, &[NW]), 1);
+        assert_eq!(zc(orient, &[NW, SE]), 2);
+        assert_eq!(zc(orient, &[N]), 3);
+        assert_eq!(zc(orient, &[N, S]), 4);
+        assert_eq!(zc(orient, &[W]), 5);
+        assert_eq!(zc(orient, &[W, NE]), 6);
+        assert_eq!(zc(orient, &[W, S]), 7);
+        assert_eq!(zc(orient, &[W, E]), 8);
+    }
 }
 
 #[test]
-fn zc_context_hl_band() {
-    // HL band: vertical neighbors play the "horizontal" role
-    // Set north neighbor significant → should give context for sumH=1, sumV=0, sumD=0 → 5
-    let mut t = T1::new(4, 4);
-    t.update_flags(1, 0, false); // north of (1,1)
-    let ctx = t.get_zc_ctx(1, 1, Orient::HL);
-    // In HL, N/S are "horizontal": sumH=1, sumV(E/W)=0, sumD=0 → 5
-    assert_eq!(ctx, T1_CTXNO_ZC + 5);
+fn zc_context_hl_is_driven_by_vertical_neighbours() {
+    assert_eq!(zc(Orient::HL, &[W]), 3);
+    assert_eq!(zc(Orient::HL, &[W, E]), 4);
+    assert_eq!(zc(Orient::HL, &[N]), 5);
+    assert_eq!(zc(Orient::HL, &[N, SW]), 6);
+    assert_eq!(zc(Orient::HL, &[N, E]), 7);
+    assert_eq!(zc(Orient::HL, &[N, S]), 8);
 }
 
 #[test]
-fn zc_context_lh_band() {
-    // LH band: same as LL
-    // Set west neighbor significant → sumH=1, sumV=0, sumD=0 → 5
-    let mut t = T1::new(4, 4);
-    t.update_flags(0, 1, false); // west of (1,1)
-    let ctx = t.get_zc_ctx(1, 1, Orient::LH);
-    assert_eq!(ctx, T1_CTXNO_ZC + 5);
+fn zc_context_hh_is_driven_by_diagonal_neighbours() {
+    assert_eq!(zc(Orient::HH, &[]), 0);
+    assert_eq!(zc(Orient::HH, &[N]), 1);
+    assert_eq!(zc(Orient::HH, &[N, W]), 2);
+    assert_eq!(zc(Orient::HH, &[NW]), 3);
+    assert_eq!(zc(Orient::HH, &[NW, E]), 4);
+    assert_eq!(zc(Orient::HH, &[NW, E, S]), 5);
+    assert_eq!(zc(Orient::HH, &[NW, SE]), 6);
+    assert_eq!(zc(Orient::HH, &[NW, SE, N]), 7);
+    assert_eq!(zc(Orient::HH, &[NW, SE, NE]), 8);
+}
+
+fn sc(neighbours: &[((u32, u32), bool)]) -> (usize, u32) {
+    let mut t = T1::new(3, 3);
+    for &((x, y), negative) in neighbours {
+        t.update_flags(x, y, negative);
+    }
+    let (ctx, xor_bit) = t.get_sc_ctx_and_spb(1, 1);
+    (ctx - T1_CTXNO_SC + 9, xor_bit)
 }
 
 #[test]
-fn zc_context_hh_band() {
-    // HH band: sumHV=1, sumD=0 → 3
-    let mut t = T1::new(4, 4);
-    t.update_flags(1, 0, false); // north of (1,1)
-    let ctx = t.get_zc_ctx(1, 1, Orient::HH);
-    assert_eq!(ctx, T1_CTXNO_ZC + 3);
-}
-
-// ── SC context tests ──
-
-#[test]
-fn sc_context_positive() {
-    // Positive neighbor context
-    let mut t = T1::new(4, 4);
-    t.update_flags(0, 1, false); // west neighbor positive
-    let (ctx, spb) = t.get_sc_ctx_and_spb(1, 1);
-    assert!(ctx >= T1_CTXNO_SC && ctx <= T1_CTXNO_SC + 4);
-    // With one positive horizontal neighbor, spb should predict positive
-    assert_eq!(spb, 0);
+fn sign_contexts_follow_table_d3() {
+    let (pos, neg) = (false, true);
+    assert_eq!(sc(&[(W, pos), (N, pos)]), (13, 0));
+    assert_eq!(sc(&[(W, pos)]), (12, 0));
+    assert_eq!(sc(&[(E, pos), (S, neg)]), (11, 0));
+    assert_eq!(sc(&[(N, pos)]), (10, 0));
+    assert_eq!(sc(&[]), (9, 0));
+    assert_eq!(sc(&[(S, neg)]), (10, 1));
+    assert_eq!(sc(&[(W, neg), (N, pos)]), (11, 1));
+    assert_eq!(sc(&[(E, neg)]), (12, 1));
+    assert_eq!(sc(&[(W, neg), (S, neg)]), (13, 1));
 }
 
 #[test]
-fn sc_context_negative() {
-    // Negative neighbor context
-    let mut t = T1::new(4, 4);
-    t.update_flags(0, 1, true); // west neighbor negative
-    let (ctx, spb) = t.get_sc_ctx_and_spb(1, 1);
-    assert!(ctx >= T1_CTXNO_SC && ctx <= T1_CTXNO_SC + 4);
-    // With one negative horizontal neighbor, spb should predict negative
-    assert_eq!(spb, 1);
-}
-
-// ── MAG context tests ──
-
-#[test]
-fn mag_context_first_ref() {
-    // First refinement: significant neighbor exists, not yet refined
-    let mut t = T1::new(4, 4);
-    t.update_flags(0, 1, false); // significant neighbor
-    let ctx = t.get_mag_ctx(1, 1);
-    // Has significant neighbor, coeff at (1,1) not yet refined → 15
-    assert_eq!(ctx, T1_CTXNO_MAG + 1);
+fn opposite_signs_cancel_and_diagonals_do_not_count() {
+    let (pos, neg) = (false, true);
+    assert_eq!(sc(&[(W, pos), (E, neg)]), (9, 0));
+    assert_eq!(sc(&[(W, pos), (E, pos), (N, neg)]), (11, 0));
+    assert_eq!(sc(&[(NW, neg), (SE, neg)]), (9, 0));
 }
 
 #[test]
-fn mag_context_subsequent() {
-    // No significant neighbor → ctx 14
-    let t = T1::new(4, 4);
-    let ctx = t.get_mag_ctx(1, 1);
-    assert_eq!(ctx, T1_CTXNO_MAG);
+fn mag_context_first_refinement() {
+    let mut t = T1::new(3, 3);
+    assert_eq!(t.get_mag_ctx(1, 1), T1_CTXNO_MAG);
+    t.update_flags(0, 0, false);
+    assert_eq!(t.get_mag_ctx(1, 1), T1_CTXNO_MAG + 1);
 }
 
 // ── Encode/decode roundtrip tests ──
 
-/// Helper: encode then decode, return decoded values.
-fn roundtrip(input: &[i32], w: u32, h: u32, orient: Orient) -> Vec<i32> {
-    roundtrip_styled(input, w, h, orient, NO_STYLE)
-}
-
-/// Helper with cblksty support.
-fn roundtrip_styled(
+fn roundtrip_passes(
     input: &[i32],
     w: u32,
     h: u32,
     orient: Orient,
     cblksty: CblkStyle,
+    passes: Option<u32>,
 ) -> Vec<i32> {
     let mut enc = T1::new(w, h);
     enc.set_data_from_i32(input);
     let numbps = enc.get_numbps();
-    let (encoded, passes) = enc.encode_cblk(orient, cblksty);
-
-    if numbps == 0 {
-        return vec![0i32; (w * h) as usize];
-    }
-
-    let num_passes = passes.len() as u32;
-
-    let pass_rates: Vec<usize> = passes.iter().map(|p| p.rate).collect();
+    let (encoded, coded) = enc.encode_cblk(orient, cblksty);
+    let pass_rates: Vec<usize> = coded.iter().map(|p| p.rate).collect();
 
     let mut dec = T1::new(w, h);
-    dec.decode_cblk(&encoded, num_passes, orient, 0, numbps, cblksty, &pass_rates);
+    dec.decode_cblk(
+        &encoded,
+        passes.unwrap_or(coded.len() as u32),
+        orient,
+        0,
+        numbps,
+        cblksty,
+        &pass_rates,
+    )
+    .unwrap();
     dec.get_data_as_i32()
 }
+
+fn roundtrip_styled(input: &[i32], w: u32, h: u32, orient: Orient, cblksty: CblkStyle) -> Vec<i32> {
+    roundtrip_passes(input, w, h, orient, cblksty, None)
+}
+
+fn roundtrip(input: &[i32], w: u32, h: u32, orient: Orient) -> Vec<i32> {
+    roundtrip_styled(input, w, h, orient, NO_STYLE)
+}
+
+const MIXED_4X4: [i32; 16] = [
+    42, -17, 0, 100, -55, 23, 7, -1, 0, 0, 63, -63, 31, -31, 15, -15,
+];
 
 #[test]
 fn encode_decode_zero_block() {
     let input = vec![0i32; 16];
-    let output = roundtrip(&input, 4, 4, Orient::LL);
-    assert_eq!(output, input);
+    assert_eq!(roundtrip(&input, 4, 4, Orient::LL), input);
 }
 
 #[test]
 fn encode_decode_constant_block() {
-    // All coefficients = 8 (power of 2)
     let input = vec![8i32; 16];
-    let output = roundtrip(&input, 4, 4, Orient::LL);
-    // With 1.5-bit rounding, decoded should be close
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        assert!(
-            (out - inp).abs() <= 1,
-            "mismatch at index {}: input={}, output={}",
-            i,
-            inp,
-            out
-        );
-    }
+    assert_eq!(roundtrip(&input, 4, 4, Orient::LL), input);
 }
 
 #[test]
 fn encode_decode_gradient() {
     let input: Vec<i32> = (0..16).collect();
-    let output = roundtrip(&input, 4, 4, Orient::LL);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        if inp == 0 {
-            assert_eq!(out, 0, "zero should decode to zero at index {}", i);
-        } else {
-            assert_eq!(
-                out.signum(),
-                inp.signum(),
-                "sign mismatch at index {}",
-                i
-            );
-            // Allow rounding tolerance
-            let tol = std::cmp::max(1, inp.abs() / 4);
-            assert!(
-                (out - inp).abs() <= tol,
-                "value mismatch at index {}: input={}, output={}, tol={}",
-                i,
-                inp,
-                out,
-                tol
-            );
-        }
-    }
+    assert_eq!(roundtrip(&input, 4, 4, Orient::LL), input);
 }
 
 #[test]
-fn encode_decode_random_4x4() {
-    // Pseudo-random values (deterministic)
-    let input = vec![
-        42, -17, 0, 100, -55, 23, 7, -1, 0, 0, 63, -63, 31, -31, 15, -15,
-    ];
-    let output = roundtrip(&input, 4, 4, Orient::LL);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        if inp == 0 {
-            assert_eq!(out, 0, "zero should decode to zero at index {}", i);
-        } else {
-            assert_eq!(
-                out.signum(),
-                inp.signum(),
-                "sign mismatch at index {}: input={}, output={}",
-                i,
-                inp,
-                out
-            );
-        }
+fn encode_decode_mixed_signs_every_orientation() {
+    for orient in [Orient::LL, Orient::HL, Orient::LH, Orient::HH] {
+        assert_eq!(roundtrip(&MIXED_4X4, 4, 4, orient), MIXED_4X4, "{orient:?}");
     }
 }
 
 #[test]
 fn encode_decode_64x64() {
-    // Larger block — max code-block size
     let n = 64 * 64;
-    let input: Vec<i32> = (0..n as i32).map(|i| (i % 127) - 63).collect();
-    let output = roundtrip(&input, 64, 64, Orient::LL);
-    assert_eq!(output.len(), n);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        if inp == 0 {
-            assert_eq!(out, 0, "zero mismatch at index {}", i);
-        } else {
-            assert_eq!(
-                out.signum(),
-                inp.signum(),
-                "sign mismatch at index {}: input={}, output={}",
-                i,
-                inp,
-                out
-            );
-        }
+    let input: Vec<i32> = (0..n)
+        .map(|i| {
+            let v = (i * 7 + 13) % 201 - 100;
+            if i % 5 == 0 {
+                0
+            } else {
+                v
+            }
+        })
+        .collect();
+    assert_eq!(roundtrip(&input, 64, 64, Orient::HH), input);
+}
+
+#[test]
+fn encode_decode_heights_that_end_in_a_partial_stripe() {
+    for h in [1u32, 2, 3, 5, 6, 7, 9] {
+        let w = 5u32;
+        let input: Vec<i32> = (0..w * h)
+            .map(|i| ((i * 37 + 11) % 61) as i32 - 30)
+            .collect();
+        assert_eq!(roundtrip(&input, w, h, Orient::LH), input, "height {h}");
     }
 }
 
 #[test]
 fn encode_decode_signed() {
-    // Mix of positive and negative
-    let input = vec![-128, -64, -32, -16, -8, -4, -2, -1, 1, 2, 4, 8, 16, 32, 64, 128];
-    let output = roundtrip(&input, 4, 4, Orient::LL);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        assert_eq!(
-            out.signum(),
-            inp.signum(),
-            "sign mismatch at index {}: input={}, output={}",
-            i,
-            inp,
-            out
-        );
-        // Magnitude should be within 1 of original for these power-of-2 values
-        let tol = std::cmp::max(1, inp.abs() / 4);
-        assert!(
-            (out.abs() - inp.abs()).abs() <= tol,
-            "magnitude mismatch at index {}: input={}, output={}",
-            i,
-            inp,
-            out,
-        );
-    }
+    let input: Vec<i32> = (-8..8).collect();
+    assert_eq!(roundtrip(&input, 4, 4, Orient::LL), input);
+}
+
+#[test]
+fn truncated_passes_reconstruct_at_the_midpoint() {
+    let input = [6];
+    let decode = |passes| roundtrip_passes(&input, 1, 1, Orient::LL, NO_STYLE, Some(passes))[0];
+    assert_eq!(decode(1), 6);
+    assert_eq!(decode(3), 7);
+    assert_eq!(decode(6), 6);
+    assert_eq!(decode(7), 6);
+
+    let input = [-5];
+    let decode = |passes| roundtrip_passes(&input, 1, 1, Orient::LL, NO_STYLE, Some(passes))[0];
+    assert_eq!(decode(1), -6);
+    assert_eq!(decode(3), -5);
+    assert_eq!(decode(6), -5);
 }
 
 #[test]
@@ -280,52 +249,44 @@ fn multiple_passes_count() {
     }
 }
 
+#[test]
+fn too_many_bitplanes_is_an_error() {
+    let mut t = T1::new(1, 1);
+    assert!(t
+        .decode_cblk(&[], 1, Orient::LL, 0, 31, NO_STYLE, &[])
+        .is_err());
+    assert!(t
+        .decode_cblk(&[], 1, Orient::LL, 1, 30, NO_STYLE, &[])
+        .is_err());
+    assert!(t
+        .decode_cblk(&[], 1, Orient::LL, 0, 30, NO_STYLE, &[])
+        .is_ok());
+}
+
 // ── Code-block style mode tests ──
 
 #[test]
 fn bypass_mode() {
-    // BYPASS (LAZY): sig/ref passes use raw coding after 4th bitplane
-    let input = vec![
-        42, -17, 0, 100, -55, 23, 7, -1, 0, 0, 63, -63, 31, -31, 15, -15,
-    ];
-    let output = roundtrip_styled(&input, 4, 4, Orient::LL, CblkStyle::BYPASS);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        if inp == 0 {
-            assert_eq!(out, 0, "zero mismatch at {i}");
-        } else {
-            assert_eq!(out.signum(), inp.signum(), "sign mismatch at {i}: in={inp}, out={out}");
-        }
-    }
+    assert_eq!(
+        roundtrip_styled(&MIXED_4X4, 4, 4, Orient::LL, CblkStyle::BYPASS),
+        MIXED_4X4
+    );
 }
 
 #[test]
 fn reset_mode() {
     // RESET: MQC contexts reset after every pass
-    let input = vec![
-        42, -17, 0, 100, -55, 23, 7, -1, 0, 0, 63, -63, 31, -31, 15, -15,
-    ];
-    let output = roundtrip_styled(&input, 4, 4, Orient::LL, CblkStyle::RESET);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        if inp == 0 {
-            assert_eq!(out, 0, "zero mismatch at {i}");
-        } else {
-            assert_eq!(out.signum(), inp.signum(), "sign mismatch at {i}: in={inp}, out={out}");
-        }
-    }
+    assert_eq!(
+        roundtrip_styled(&MIXED_4X4, 4, 4, Orient::LL, CblkStyle::RESET),
+        MIXED_4X4
+    );
 }
 
 #[test]
 fn termall_mode() {
     // TERMALL: flush after every pass
-    let input = vec![
-        42, -17, 0, 100, -55, 23, 7, -1, 0, 0, 63, -63, 31, -31, 15, -15,
-    ];
-    let output = roundtrip_styled(&input, 4, 4, Orient::LL, CblkStyle::TERMALL);
-    for (i, (&inp, &out)) in input.iter().zip(output.iter()).enumerate() {
-        if inp == 0 {
-            assert_eq!(out, 0, "zero mismatch at {i}");
-        } else {
-            assert_eq!(out.signum(), inp.signum(), "sign mismatch at {i}: in={inp}, out={out}");
-        }
-    }
+    assert_eq!(
+        roundtrip_styled(&MIXED_4X4, 4, 4, Orient::LL, CblkStyle::TERMALL),
+        MIXED_4X4
+    );
 }

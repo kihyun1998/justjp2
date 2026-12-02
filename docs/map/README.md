@@ -35,11 +35,11 @@ Out of scope, with no note:
 
 ## What the reading found that belongs to no single note
 
-`justjp2` is a pipeline of wrappers: the public API, the JP2 box container, the J2K marker segments, the tile grid, and inside each tile the level shift, colour transform, wavelet transform and block coder. Up to the start of a tile's data it follows the JPEG 2000 syntax. From there it does not: the tile body is a private container ([tile-body-format](territory/tile-body-format.md)), which is why standard files fail to decode and this crate's files fail elsewhere. Tracked: #1.
+`justjp2` is a decoder built as a pipeline of wrappers: the public API, the JP2 box container, the J2K marker segments, and inside the tile its packets, the block coder, the wavelet transform, the colour transform and the level shift. Since #3 it reads the tile body as T.800 packets ([tile-body-format](territory/tile-body-format.md)) and decodes single-tile reversible codestreams exactly; what it does not read yet it refuses with `UnsupportedFeature` in [codestream-framing](territory/codestream-framing.md). The encoder of 0.1.x wrote a private tile body and was withdrawn: `encode` returns `UnsupportedFeature` (maintainer, 2026-12-02). Tracked: #1.
 
-The largest gap is not one module. Seven modules were built and tested to the roadmap and are called by nothing on the `encode` / `decode` path: [quantization](territory/quantization.md), [packet-coding](territory/packet-coding.md), [packet-order](territory/packet-order.md), [tag-tree](territory/tag-tree.md), [bit-io](territory/bit-io.md), [batch-transforms](territory/batch-transforms.md), [htj2k-stub](territory/htj2k-stub.md). Four of them are the parts a standard tile body needs, and as written they are not yet the standard's form either.
+Three modules were built to the roadmap and are called by nothing in `src/`: [quantization](territory/quantization.md), [batch-transforms](territory/batch-transforms.md), [htj2k-stub](territory/htj2k-stub.md). The encoder-side halves of the block coder, the wavelet and colour transforms, the MQ coder, the tag tree and the bit writer stay in the tree with no caller.
 
-The second gap is how the code is checked. Apart from header parsing of five fixtures and a check that the reference outputs of the reversible fixtures equal their sources, every test that runs is a round trip through this crate's own encoder and decoder, some with an error tolerance; the tests that compare decoded fixtures with OpenJPEG's output are ignored until standard decoding lands ([reference-comparison](territory/reference-comparison.md)). Deviations that both sides share are invisible to such tests; the notes on [block-coding](territory/block-coding.md) and [wavelet-transform](territory/wavelet-transform.md) each record one found by reading.
+Decoding is checked against OpenJPEG-made fixtures sample for sample, and the module tests against T.800's own examples and tables ([reference-comparison](territory/reference-comparison.md)). The irreversible and multi-tile fixtures wait for #4 and #5.
 
 No decision record exists in the repo; every `## Governing decisions` is **None.**
 
@@ -55,24 +55,22 @@ Wrapping
 - [jp2-container](territory/jp2-container.md)
 - [codestream-framing](territory/codestream-framing.md)
 - [tiling](territory/tiling.md)
-- [parallel-tile-encoding](territory/parallel-tile-encoding.md)
 - [byte-io](territory/byte-io.md)
 
 Inside a tile
 - [tile-pipeline](territory/tile-pipeline.md)
 - [tile-body-format](territory/tile-body-format.md)
-- [rate-limiting](territory/rate-limiting.md)
+- [packet-coding](territory/packet-coding.md)
+- [packet-order](territory/packet-order.md)
+- [tag-tree](territory/tag-tree.md)
+- [bit-io](territory/bit-io.md)
 - [block-coding](territory/block-coding.md)
 - [mq-coder](territory/mq-coder.md)
 - [wavelet-transform](territory/wavelet-transform.md)
 - [colour-transform](territory/colour-transform.md)
 
-Built, not on the encode / decode path
+Built, not on the decode path
 - [quantization](territory/quantization.md)
-- [packet-coding](territory/packet-coding.md)
-- [packet-order](territory/packet-order.md)
-- [tag-tree](territory/tag-tree.md)
-- [bit-io](territory/bit-io.md)
 - [batch-transforms](territory/batch-transforms.md)
 - [htj2k-stub](territory/htj2k-stub.md)
 

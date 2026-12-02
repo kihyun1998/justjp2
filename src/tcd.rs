@@ -1,13 +1,22 @@
-/// Phase 8: Tile Coder/Decoder (TCD)
-///
-/// Orchestrates the full encode/decode pipeline for a single tile:
-/// - Encode: DC shift -> MCT -> DWT -> T1 -> assemble
-/// - Decode: disassemble -> T1 -> inverse DWT -> inverse MCT -> DC unshift
+//! Tile decoder (TCD): from the packets of one tile to its samples.
+//!
+//! The tile body is read as T.800 packets in LRCP order (B.9 to B.12), each
+//! code-block is decoded by the block coder (Annex D) and placed in its
+//! sub-band, and the inverse wavelet transform (Annex F), the inverse colour
+//! transform (G.2) and the DC level shift (G.1) give the samples.
+//!
+//! Geometry follows the tile-component coordinates of T.800 B.3 to B.7: the
+//! tile-component's rectangle on its own grid gives each resolution's and
+//! each sub-band's rectangle, precincts partition each resolution, and
+//! code-blocks partition each sub-band, both anchored at (0, 0).
 
 use crate::dwt;
 use crate::error::{Jp2Error, Result};
 use crate::mct;
-use crate::t1::{CblkStyle, Orient, T1};
+use crate::pi::{PiImage, PiIterator, PiParams};
+use crate::t1::{CblkStyle, Orient, MAX_BITPLANES, T1};
+use crate::t2::{self, PrecinctBand};
+use crate::types::ProgOrder;
 
 /// Image component info
 #[derive(Debug, Clone)]
@@ -20,403 +29,259 @@ pub struct TcdComponent {
     pub dy: u32,
 }
 
-/// Tile encoding/decoding parameters
+/// The precinct size exponent when COD signals no precinct sizes (Scod bit 0
+/// clear): PPx = PPy = 15 (T.800 A.6.1).
+pub const DEFAULT_PRECINCT_EXP: u32 = 15;
+
+/// The coding parameters of a tile, as its codestream header gives them.
 #[derive(Debug, Clone)]
-pub struct TcdParams {
-    pub num_res: u32,
-    pub cblk_w: u32,
-    pub cblk_h: u32,
-    pub reversible: bool,
+pub struct TileCoding {
+    /// Number of decomposition levels, NL.
+    pub num_decomp: u32,
+    /// log2 of the nominal code-block width, xcb.
+    pub cblk_w_exp: u32,
+    /// log2 of the nominal code-block height, ycb.
+    pub cblk_h_exp: u32,
+    /// Number of quality layers.
     pub num_layers: u32,
+    /// Whether the inverse reversible colour transform applies to the first
+    /// three components.
     pub use_mct: bool,
-    /// Number of resolution levels to skip during decoding (0 = full resolution).
-    pub reduce: u32,
-    /// Maximum encoded tile data size in bytes (None = no limit).
-    pub max_bytes: Option<usize>,
+    /// Number of guard bits, G.
+    pub guard_bits: u32,
+    /// The exponent ε_b of each sub-band, in QCD order: the NL·LL band, then
+    /// HL, LH and HH of each level from the coarsest.
+    pub exponents: Vec<u32>,
 }
 
-impl Default for TcdParams {
-    fn default() -> Self {
-        Self {
-            num_res: 6,
-            cblk_w: 64,
-            cblk_h: 64,
-            reversible: true,
-            num_layers: 1,
-            use_mct: false,
-            reduce: 0,
-            max_bytes: None,
+/// One component of a tile: its rectangle on the component's own sample grid
+/// (`tcx0..tcx1` × `tcy0..tcy1`, T.800 Equation B-12) and its sample format.
+#[derive(Debug, Clone)]
+pub struct TileComponent {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+    pub precision: u32,
+    pub signed: bool,
+}
+
+impl TileComponent {
+    pub fn width(&self) -> u32 {
+        self.x1 - self.x0
+    }
+
+    pub fn height(&self) -> u32 {
+        self.y1 - self.y0
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ---------------------------------------------------------------------------
+
+fn shl_sat(v: u32, k: u32) -> u32 {
+    (u64::from(v) << k).min(u64::from(u32::MAX)) as u32
+}
+
+fn ceil_div_pow2(v: i64, k: u32) -> i64 {
+    -((-v) >> k)
+}
+
+/// A rectangle `x0..x1` × `y0..y1`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Rect {
+    pub x0: u32,
+    pub y0: u32,
+    pub x1: u32,
+    pub y1: u32,
+}
+
+impl Rect {
+    fn width(&self) -> u32 {
+        self.x1 - self.x0
+    }
+
+    fn height(&self) -> u32 {
+        self.y1 - self.y0
+    }
+
+    fn is_empty(&self) -> bool {
+        self.x0 >= self.x1 || self.y0 >= self.y1
+    }
+
+    fn intersect(&self, other: &Rect) -> Rect {
+        let x0 = self.x0.max(other.x0);
+        let y0 = self.y0.max(other.y0);
+        Rect {
+            x0,
+            y0,
+            x1: self.x1.min(other.x1).max(x0),
+            y1: self.y1.min(other.y1).max(y0),
         }
     }
 }
 
-/// Represents a tile's image data (all components).
-#[derive(Debug, Clone)]
-pub struct TileData {
-    pub components: Vec<Vec<i32>>,
-    pub width: u32,
-    pub height: u32,
+/// The rectangle of resolution level `r` of a tile-component with `num_decomp`
+/// levels (T.800 Equation B-14).
+pub fn resolution_rect(tile_comp: Rect, num_decomp: u32, r: u32) -> Rect {
+    let k = num_decomp - r;
+    let c = |v: u32| ceil_div_pow2(i64::from(v), k) as u32;
+    Rect {
+        x0: c(tile_comp.x0),
+        y0: c(tile_comp.y0),
+        x1: c(tile_comp.x1),
+        y1: c(tile_comp.y1),
+    }
 }
 
-/// Encoded tile data (compressed).
-#[derive(Debug)]
-pub struct EncodedTile {
-    pub data: Vec<u8>,
-    /// Number of bit-planes per component (for decode)
-    pub numbps: Vec<u32>,
+/// The rectangle of a sub-band at decomposition level `nb >= 1` with offsets
+/// (`xob`, `yob`) from Table B.1, in the sub-band's own coordinates (T.800
+/// Equation B-15). For the NL·LL band use [`resolution_rect`] at level 0.
+pub fn band_rect(tile_comp: Rect, nb: u32, xob: u32, yob: u32) -> Rect {
+    let c = |v: u32, ob: u32| {
+        let shifted = i64::from(v) - (i64::from(ob) << (nb - 1));
+        ceil_div_pow2(shifted, nb).max(0) as u32
+    };
+    Rect {
+        x0: c(tile_comp.x0, xob),
+        y0: c(tile_comp.y0, yob),
+        x1: c(tile_comp.x1, xob),
+        y1: c(tile_comp.y1, yob),
+    }
 }
 
-// ---------------------------------------------------------------------------
-// Subband geometry helpers
-// ---------------------------------------------------------------------------
+/// The number of precincts across and down a resolution `res` partitioned
+/// into `2^ppx` × `2^ppy` precincts anchored at (0, 0) (T.800 Equation B-16).
+pub fn precinct_count(res: Rect, ppx: u32, ppy: u32) -> (u32, u32) {
+    if res.is_empty() {
+        return (0, 0);
+    }
+    let across = res.x1.div_ceil(1 << ppx) - (res.x0 >> ppx);
+    let down = res.y1.div_ceil(1 << ppy) - (res.y0 >> ppy);
+    (across, down)
+}
 
-/// Info about one subband within a DWT decomposition.
 #[derive(Debug, Clone)]
-struct SubbandInfo {
-    /// Orientation (LL, HL, LH, HH)
+struct Band {
     orient: Orient,
-    /// Width of the subband
-    width: usize,
-    /// Height of the subband
-    height: usize,
-    /// X offset within the component buffer (column start)
-    x_off: usize,
-    /// Y offset within the component buffer (row start)
-    y_off: usize,
-    /// Decomposition level (0 = coarsest)
-    _level: u32,
+    rect: Rect,
+    buf_x: u32,
+    buf_y: u32,
+    max_bitplanes: u32,
 }
 
-/// Compute subband layout for a component after `num_decomp` levels of DWT.
-///
-/// The DWT stores data in-place with row-major layout stride = full component width.
-/// At each level the current LL region (top-left) is split into LL, HL, LH, HH.
-fn compute_subbands(comp_w: usize, comp_h: usize, num_decomp: u32) -> Vec<SubbandInfo> {
-    if num_decomp == 0 {
-        return vec![SubbandInfo {
-            orient: Orient::LL,
-            width: comp_w,
-            height: comp_h,
-            x_off: 0,
-            y_off: 0,
-            _level: 0,
-        }];
-    }
-
-    // First compute LL sizes at each level
-    let mut ws = Vec::with_capacity(num_decomp as usize + 1);
-    let mut hs = Vec::with_capacity(num_decomp as usize + 1);
-    ws.push(comp_w);
-    hs.push(comp_h);
-    for _ in 0..num_decomp {
-        let w = *ws.last().unwrap();
-        let h = *hs.last().unwrap();
-        ws.push((w + 1) / 2);
-        hs.push((h + 1) / 2);
-    }
-
-    let mut bands = Vec::new();
-
-    // LL at the deepest level
-    bands.push(SubbandInfo {
-        orient: Orient::LL,
-        width: ws[num_decomp as usize],
-        height: hs[num_decomp as usize],
-        x_off: 0,
-        y_off: 0,
-        _level: num_decomp,
-    });
-
-    // From deepest to finest
-    for lev in (0..num_decomp).rev() {
-        let idx = lev as usize;
-        let w = ws[idx];
-        let h = hs[idx];
-        let ll_w = (w + 1) / 2;
-        let ll_h = (h + 1) / 2;
-        let hl_w = w - ll_w; // w / 2
-        let lh_h = h - ll_h; // h / 2
-
-        // HL: top-right
-        bands.push(SubbandInfo {
-            orient: Orient::HL,
-            width: hl_w,
-            height: ll_h,
-            x_off: ll_w,
-            y_off: 0,
-            _level: lev + 1,
-        });
-
-        // LH: bottom-left
-        bands.push(SubbandInfo {
-            orient: Orient::LH,
-            width: ll_w,
-            height: lh_h,
-            x_off: 0,
-            y_off: ll_h,
-            _level: lev + 1,
-        });
-
-        // HH: bottom-right
-        bands.push(SubbandInfo {
-            orient: Orient::HH,
-            width: hl_w,
-            height: lh_h,
-            x_off: ll_w,
-            y_off: ll_h,
-            _level: lev + 1,
-        });
-    }
-
-    bands
+#[derive(Debug)]
+struct PrecinctBandGeometry {
+    first_x: u32,
+    first_y: u32,
 }
 
-/// Extract a code-block from a subband within the component buffer.
-fn extract_cblk(
-    comp_buf: &[i32],
-    comp_stride: usize,
-    sb: &SubbandInfo,
-    cb_x: usize,
-    cb_y: usize,
-    cb_w: usize,
-    cb_h: usize,
-) -> Vec<i32> {
-    let mut out = vec![0i32; cb_w * cb_h];
-    for r in 0..cb_h {
-        let src_row = sb.y_off + cb_y + r;
-        let src_col = sb.x_off + cb_x;
-        for c in 0..cb_w {
-            out[r * cb_w + c] = comp_buf[src_row * comp_stride + src_col + c];
-        }
-    }
-    out
+#[derive(Debug)]
+struct Resolution {
+    bands: Vec<Band>,
+    cblk_w_exp: u32,
+    cblk_h_exp: u32,
+    precincts_across: u32,
+    precincts_down: u32,
+    precincts: Vec<Vec<PrecinctBand>>,
+    geometry: Vec<Vec<PrecinctBandGeometry>>,
 }
 
-/// Place a code-block back into the component buffer.
-fn place_cblk(
-    comp_buf: &mut [i32],
-    comp_stride: usize,
-    sb: &SubbandInfo,
-    cb_x: usize,
-    cb_y: usize,
-    cb_w: usize,
-    cb_h: usize,
-    cblk_data: &[i32],
-) {
-    for r in 0..cb_h {
-        let dst_row = sb.y_off + cb_y + r;
-        let dst_col = sb.x_off + cb_x;
-        for c in 0..cb_w {
-            comp_buf[dst_row * comp_stride + dst_col + c] = cblk_data[r * cb_w + c];
-        }
-    }
-}
+fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Resolution> {
+    let nl = coding.num_decomp;
+    let res_rect = resolution_rect(tile_comp, nl, r);
+    let ppx = DEFAULT_PRECINCT_EXP;
+    let ppy = DEFAULT_PRECINCT_EXP;
 
-// ---------------------------------------------------------------------------
-// Encoded code-block info stored in the bitstream for decode
-// ---------------------------------------------------------------------------
-
-/// Header for an encoded code-block stored in our simplified format.
-#[derive(Debug, Clone)]
-struct EncodedCblk {
-    /// Component index
-    comp: u16,
-    /// Subband index within the component
-    band: u16,
-    /// Code-block x position within the subband (sample offset)
-    cb_x: u16,
-    /// Code-block y position within the subband (sample offset)
-    cb_y: u16,
-    /// Code-block width
-    cb_w: u16,
-    /// Code-block height
-    cb_h: u16,
-    /// Number of bit-planes
-    numbps: u32,
-    /// Number of coding passes
-    num_passes: u32,
-    /// Length of compressed data
-    data_len: u32,
-}
-
-// ---------------------------------------------------------------------------
-// Encode
-// ---------------------------------------------------------------------------
-
-/// Encode a tile: raw samples -> compressed bitstream.
-pub fn encode_tile(
-    tile: &TileData,
-    components: &[TcdComponent],
-    params: &TcdParams,
-) -> Result<EncodedTile> {
-    let num_comps = components.len();
-    if tile.components.len() != num_comps {
-        return Err(Jp2Error::InvalidData(
-            "component count mismatch".to_string(),
-        ));
-    }
-
-    let _w = tile.width as usize;
-    let _h = tile.height as usize;
-    let num_decomp = if params.num_res > 0 {
-        params.num_res - 1
+    let (band_ppx, band_ppy) = if r == 0 {
+        (ppx, ppy)
     } else {
-        0
+        (ppx - 1, ppy - 1)
+    };
+    let cblk_w_exp = coding.cblk_w_exp.min(band_ppx);
+    let cblk_h_exp = coding.cblk_h_exp.min(band_ppy);
+
+    let max_bitplanes = |index: usize| -> Result<u32> {
+        let epsilon = *coding.exponents.get(index).ok_or_else(|| {
+            Jp2Error::InvalidData(format!("QCD has no exponent for sub-band {index}"))
+        })?;
+        (coding.guard_bits + epsilon).checked_sub(1).ok_or_else(|| {
+            Jp2Error::InvalidData("sub-band with no bit-planes (G + exponent = 0)".to_string())
+        })
     };
 
-    // Clone component data for in-place processing
-    let mut comp_bufs: Vec<Vec<i32>> = tile.components.clone();
+    let bands = if r == 0 {
+        vec![Band {
+            orient: Orient::LL,
+            rect: res_rect,
+            buf_x: 0,
+            buf_y: 0,
+            max_bitplanes: max_bitplanes(0)?,
+        }]
+    } else {
+        let lower = resolution_rect(tile_comp, nl, r - 1);
+        let nb = nl - r + 1;
+        [(Orient::HL, 1, 0), (Orient::LH, 0, 1), (Orient::HH, 1, 1)]
+            .into_iter()
+            .enumerate()
+            .map(|(j, (orient, xob, yob))| {
+                Ok(Band {
+                    orient,
+                    rect: band_rect(tile_comp, nb, xob, yob),
+                    buf_x: xob * lower.width(),
+                    buf_y: yob * lower.height(),
+                    max_bitplanes: max_bitplanes(1 + 3 * (r as usize - 1) + j)?,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?
+    };
 
-    // 1. DC level shift: for unsigned components, subtract 2^(precision-1)
-    for (ci, comp) in components.iter().enumerate() {
-        if !comp.signed {
-            let shift = 1i32 << (comp.precision - 1);
-            for v in &mut comp_bufs[ci] {
-                *v -= shift;
-            }
-        }
-    }
+    let (precincts_across, precincts_down) = precinct_count(res_rect, ppx, ppy);
+    let first_px = res_rect.x0 >> ppx;
+    let first_py = res_rect.y0 >> ppy;
 
-    // 2. MCT (if enabled and 3 components)
-    if params.use_mct && num_comps >= 3 {
-        if params.reversible {
-            let (first, rest) = comp_bufs.split_at_mut(1);
-            let (second, third) = rest.split_at_mut(1);
-            mct::rct_forward(&mut first[0], &mut second[0], &mut third[0]);
-        } else {
-            // ICT operates on f32
-            let mut c0f: Vec<f32> = comp_bufs[0].iter().map(|&v| v as f32).collect();
-            let mut c1f: Vec<f32> = comp_bufs[1].iter().map(|&v| v as f32).collect();
-            let mut c2f: Vec<f32> = comp_bufs[2].iter().map(|&v| v as f32).collect();
-            mct::ict_forward(&mut c0f, &mut c1f, &mut c2f);
-            let len = comp_bufs[0].len();
-            for i in 0..len {
-                comp_bufs[0][i] = c0f[i].round() as i32;
-                comp_bufs[1][i] = c1f[i].round() as i32;
-                comp_bufs[2][i] = c2f[i].round() as i32;
-            }
-        }
-    }
-
-    // 3. DWT per component
-    for ci in 0..num_comps {
-        let cw = components[ci].width as usize;
-        let ch = components[ci].height as usize;
-        if num_decomp > 0 {
-            if params.reversible {
-                dwt::dwt53_forward_2d(&mut comp_bufs[ci], cw, ch, num_decomp as usize);
-            } else {
-                // 9/7 DWT operates on f64
-                let mut fdata: Vec<f64> = comp_bufs[ci].iter().map(|&v| v as f64).collect();
-                dwt::dwt97_forward_2d(&mut fdata, cw, ch, num_decomp as usize);
-                for i in 0..comp_bufs[ci].len() {
-                    comp_bufs[ci][i] = fdata[i].round() as i32;
+    let mut precincts = Vec::new();
+    let mut geometry = Vec::new();
+    for py in 0..precincts_down {
+        for px in 0..precincts_across {
+            let mut bands_here = Vec::with_capacity(bands.len());
+            let mut geometry_here = Vec::with_capacity(bands.len());
+            for band in &bands {
+                let precinct = Rect {
+                    x0: shl_sat(first_px + px, band_ppx),
+                    y0: shl_sat(first_py + py, band_ppy),
+                    x1: shl_sat(first_px + px + 1, band_ppx),
+                    y1: shl_sat(first_py + py + 1, band_ppy),
                 }
-            }
-        }
-    }
-
-    // 4. T1 encode per code-block
-    // Collect all encoded code-blocks
-    let mut encoded_cblks: Vec<EncodedCblk> = Vec::new();
-    let mut all_cblk_data: Vec<u8> = Vec::new();
-    let mut max_numbps_per_comp: Vec<u32> = vec![0; num_comps];
-
-    for ci in 0..num_comps {
-        let cw = components[ci].width as usize;
-        let ch = components[ci].height as usize;
-        let subbands = compute_subbands(cw, ch, num_decomp);
-
-        for (bi, sb) in subbands.iter().enumerate() {
-            if sb.width == 0 || sb.height == 0 {
-                continue;
-            }
-
-            // Iterate over code-blocks within this subband
-            let cblk_w = params.cblk_w as usize;
-            let cblk_h = params.cblk_h as usize;
-
-            let mut cb_y = 0usize;
-            while cb_y < sb.height {
-                let cur_cb_h = (sb.height - cb_y).min(cblk_h);
-                let mut cb_x = 0usize;
-                while cb_x < sb.width {
-                    let cur_cb_w = (sb.width - cb_x).min(cblk_w);
-
-                    // Extract code-block data
-                    let cblk_samples =
-                        extract_cblk(&comp_bufs[ci], cw, sb, cb_x, cb_y, cur_cb_w, cur_cb_h);
-
-                    // Create T1 and encode
-                    let mut t1 = T1::new(cur_cb_w as u32, cur_cb_h as u32);
-                    t1.set_data_from_i32(&cblk_samples);
-
-                    let numbps = t1.get_numbps();
-                    if numbps > max_numbps_per_comp[ci] {
-                        max_numbps_per_comp[ci] = numbps;
-                    }
-
-                    let (enc_bytes, passes) = t1.encode_cblk(sb.orient, CblkStyle::empty());
-                    let num_passes = passes.len() as u32;
-
-                    let data_offset = all_cblk_data.len();
-                    all_cblk_data.extend_from_slice(&enc_bytes);
-
-                    encoded_cblks.push(EncodedCblk {
-                        comp: ci as u16,
-                        band: bi as u16,
-                        cb_x: cb_x as u16,
-                        cb_y: cb_y as u16,
-                        cb_w: cur_cb_w as u16,
-                        cb_h: cur_cb_h as u16,
-                        numbps,
-                        num_passes,
-                        data_len: enc_bytes.len() as u32,
+                .intersect(&band.rect);
+                if precinct.is_empty() {
+                    bands_here.push(PrecinctBand::new(0, 0));
+                    geometry_here.push(PrecinctBandGeometry {
+                        first_x: 0,
+                        first_y: 0,
                     });
-
-                    let _ = data_offset; // used implicitly via sequential appending
-
-                    cb_x += cblk_w;
+                    continue;
                 }
-                cb_y += cblk_h;
+                let first_x = precinct.x0 >> cblk_w_exp;
+                let first_y = precinct.y0 >> cblk_h_exp;
+                let across = precinct.x1.div_ceil(1 << cblk_w_exp) - first_x;
+                let down = precinct.y1.div_ceil(1 << cblk_h_exp) - first_y;
+                bands_here.push(PrecinctBand::new(across, down));
+                geometry_here.push(PrecinctBandGeometry { first_x, first_y });
             }
+            precincts.push(bands_here);
+            geometry.push(geometry_here);
         }
     }
 
-    // 5. Assemble: simplified T2 format
-    // Format: [num_cblks: u32] then for each cblk: [header fields] then [all data]
-    let mut output = Vec::new();
-
-    // Number of code-blocks
-    let num_cblks = encoded_cblks.len() as u32;
-    output.extend_from_slice(&num_cblks.to_le_bytes());
-
-    // Write headers
-    for ec in &encoded_cblks {
-        output.extend_from_slice(&ec.comp.to_le_bytes());
-        output.extend_from_slice(&ec.band.to_le_bytes());
-        output.extend_from_slice(&ec.cb_x.to_le_bytes());
-        output.extend_from_slice(&ec.cb_y.to_le_bytes());
-        output.extend_from_slice(&ec.cb_w.to_le_bytes());
-        output.extend_from_slice(&ec.cb_h.to_le_bytes());
-        output.extend_from_slice(&ec.numbps.to_le_bytes());
-        output.extend_from_slice(&ec.num_passes.to_le_bytes());
-        output.extend_from_slice(&ec.data_len.to_le_bytes());
-    }
-
-    // Write all compressed data
-    output.extend_from_slice(&all_cblk_data);
-
-    // 6. Rate allocation: truncate tile data if max_bytes is set
-    if let Some(max_bytes) = params.max_bytes {
-        if output.len() > max_bytes {
-            output.truncate(max_bytes);
-        }
-    }
-
-    Ok(EncodedTile {
-        data: output,
-        numbps: max_numbps_per_comp,
+    Ok(Resolution {
+        bands,
+        cblk_w_exp,
+        cblk_h_exp,
+        precincts_across,
+        precincts_down,
+        precincts,
+        geometry,
     })
 }
 
@@ -424,271 +289,195 @@ pub fn encode_tile(
 // Decode
 // ---------------------------------------------------------------------------
 
-/// Decode a tile: compressed bitstream -> raw samples.
+/// Decode one tile: `body` is the tile's packet data (everything between SOD
+/// and the end of its single tile-part), `components` the tile's components
+/// on their own grids.
+///
+/// Returns each component's samples, row-major, `width()` × `height()`.
 pub fn decode_tile(
-    encoded: &EncodedTile,
-    components: &[TcdComponent],
-    params: &TcdParams,
-    width: u32,
-    height: u32,
-) -> Result<TileData> {
-    let num_comps = components.len();
-    let _w = width as usize;
-    let _h = height as usize;
-    let num_decomp = if params.num_res > 0 {
-        params.num_res - 1
-    } else {
-        0
-    };
-    let reduce = params.reduce.min(num_decomp);
+    body: &[u8],
+    components: &[TileComponent],
+    coding: &TileCoding,
+) -> Result<Vec<Vec<i32>>> {
+    let nl = coding.num_decomp;
 
-    let data = &encoded.data;
-    if data.len() < 4 {
-        return Err(Jp2Error::InvalidData("encoded tile too short".to_string()));
-    }
-
-    let num_cblks = u32::from_le_bytes([data[0], data[1], data[2], data[3]]) as usize;
-    let header_size = 4 + num_cblks * 24; // 24 bytes per cblk header
-
-    if data.len() < header_size {
-        return Err(Jp2Error::InvalidData(
-            "encoded tile header truncated".to_string(),
-        ));
-    }
-
-    // Parse headers
-    let mut cblk_headers = Vec::with_capacity(num_cblks);
-    let mut offset = 4usize;
-    for _ in 0..num_cblks {
-        let comp = u16::from_le_bytes([data[offset], data[offset + 1]]);
-        let band = u16::from_le_bytes([data[offset + 2], data[offset + 3]]);
-        let cb_x = u16::from_le_bytes([data[offset + 4], data[offset + 5]]);
-        let cb_y = u16::from_le_bytes([data[offset + 6], data[offset + 7]]);
-        let cb_w = u16::from_le_bytes([data[offset + 8], data[offset + 9]]);
-        let cb_h = u16::from_le_bytes([data[offset + 10], data[offset + 11]]);
-        let numbps = u32::from_le_bytes([
-            data[offset + 12],
-            data[offset + 13],
-            data[offset + 14],
-            data[offset + 15],
-        ]);
-        let num_passes = u32::from_le_bytes([
-            data[offset + 16],
-            data[offset + 17],
-            data[offset + 18],
-            data[offset + 19],
-        ]);
-        let data_len = u32::from_le_bytes([
-            data[offset + 20],
-            data[offset + 21],
-            data[offset + 22],
-            data[offset + 23],
-        ]);
-        cblk_headers.push(EncodedCblk {
-            comp,
-            band,
-            cb_x,
-            cb_y,
-            cb_w,
-            cb_h,
-            numbps,
-            num_passes,
-            data_len,
-        });
-        offset += 24;
-    }
-
-    // Initialize component buffers to zero
-    let mut comp_bufs: Vec<Vec<i32>> = (0..num_comps)
-        .map(|ci| {
-            let cw = components[ci].width as usize;
-            let ch = components[ci].height as usize;
-            vec![0i32; cw * ch]
-        })
-        .collect();
-
-    // Compute subbands per component
-    let subbands_per_comp: Vec<Vec<SubbandInfo>> = (0..num_comps)
-        .map(|ci| {
-            let cw = components[ci].width as usize;
-            let ch = components[ci].height as usize;
-            compute_subbands(cw, ch, num_decomp)
-        })
-        .collect();
-
-    // 1. T1 decode per code-block and place back
-    let mut data_offset = header_size;
-    for ec in &cblk_headers {
-        let cblk_bytes = &data[data_offset..data_offset + ec.data_len as usize];
-        data_offset += ec.data_len as usize;
-
-        if ec.num_passes == 0 || ec.numbps == 0 {
-            continue;
-        }
-
-        let ci = ec.comp as usize;
-        let bi = ec.band as usize;
-        let cw = components[ci].width as usize;
-
-        let mut t1 = T1::new(ec.cb_w as u32, ec.cb_h as u32);
-        t1.decode_cblk(
-            cblk_bytes,
-            ec.num_passes,
-            subbands_per_comp[ci][bi].orient,
-            0, // roishift
-            ec.numbps,
-            CblkStyle::empty(),
-            &[], // pass_rates not needed without TERMALL
-        );
-
-        let decoded = t1.get_data_as_i32();
-        place_cblk(
-            &mut comp_bufs[ci],
-            cw,
-            &subbands_per_comp[ci][bi],
-            ec.cb_x as usize,
-            ec.cb_y as usize,
-            ec.cb_w as usize,
-            ec.cb_h as usize,
-            &decoded,
+    let mut resolutions: Vec<Vec<Resolution>> = Vec::with_capacity(components.len());
+    for comp in components {
+        let rect = Rect {
+            x0: comp.x0,
+            y0: comp.y0,
+            x1: comp.x1,
+            y1: comp.y1,
+        };
+        resolutions.push(
+            (0..=nl)
+                .map(|r| build_resolution(rect, coding, r))
+                .collect::<Result<Vec<_>>>()?,
         );
     }
 
-    // 2. Inverse DWT per component (only num_decomp - reduce levels)
-    let effective_decomp = num_decomp - reduce;
-    for ci in 0..num_comps {
-        let cw = components[ci].width as usize;
-        let ch = components[ci].height as usize;
-        if effective_decomp > 0 {
-            if params.reversible {
-                dwt::dwt53_inverse_2d(&mut comp_bufs[ci], cw, ch, effective_decomp as usize);
-            } else {
-                let mut fdata: Vec<f64> = comp_bufs[ci].iter().map(|&v| v as f64).collect();
-                dwt::dwt97_inverse_2d(&mut fdata, cw, ch, effective_decomp as usize);
-                for i in 0..comp_bufs[ci].len() {
-                    comp_bufs[ci][i] = fdata[i].round() as i32;
-                }
-            }
-        }
+    read_packets(body, coding, &mut resolutions)?;
+
+    let mut samples = Vec::with_capacity(components.len());
+    for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
+        samples.push(decode_component(comp, comp_resolutions, nl)?);
     }
 
-    // Compute output dimensions after reduce
-    let (out_w, out_h) = if reduce > 0 {
-        // Output is the LL subband at the reduced resolution
-        let rw = resolution_size(width, height, reduce);
-        rw
-    } else {
-        (width, height)
+    if coding.use_mct && samples.len() >= 3 {
+        let (first, rest) = samples.split_at_mut(1);
+        let (second, third) = rest.split_at_mut(1);
+        mct::rct_inverse(&mut first[0], &mut second[0], &mut third[0]);
+    }
+
+    for (comp, data) in components.iter().zip(samples.iter_mut()) {
+        level_shift_and_clip(data, comp.precision, comp.signed);
+    }
+
+    Ok(samples)
+}
+
+fn read_packets(
+    body: &[u8],
+    coding: &TileCoding,
+    resolutions: &mut [Vec<Resolution>],
+) -> Result<()> {
+    let image = PiImage {
+        num_comps: resolutions.len() as u32,
+        num_res: resolutions.iter().map(|r| r.len() as u32).collect(),
+        num_precincts: resolutions
+            .iter()
+            .map(|comp| {
+                comp.iter()
+                    .map(|res| (res.precincts_across, res.precincts_down))
+                    .collect()
+            })
+            .collect(),
+    };
+    let params = PiParams {
+        num_layers: coding.num_layers,
+        prog_order: ProgOrder::Lrcp,
     };
 
-    // If reduce > 0, extract only the LL region from the full buffer
-    if reduce > 0 {
-        for ci in 0..num_comps {
-            let cw = components[ci].width as usize;
-            let rw = out_w as usize;
-            let rh = out_h as usize;
-            let mut reduced = vec![0i32; rw * rh];
-            for y in 0..rh {
-                for x in 0..rw {
-                    reduced[y * rw + x] = comp_bufs[ci][y * cw + x];
-                }
-            }
-            comp_bufs[ci] = reduced;
-        }
+    let precincts: u64 = image
+        .num_precincts
+        .iter()
+        .flatten()
+        .map(|&(across, down)| u64::from(across) * u64::from(down))
+        .sum();
+    let packets = precincts.saturating_mul(u64::from(coding.num_layers));
+    if packets > body.len() as u64 {
+        return Err(Jp2Error::InvalidData(format!(
+            "{packets} packets cannot fit in a tile body of {} bytes",
+            body.len()
+        )));
     }
 
-    // 3. Inverse MCT
-    if params.use_mct && num_comps >= 3 {
-        if params.reversible {
-            let (first, rest) = comp_bufs.split_at_mut(1);
-            let (second, third) = rest.split_at_mut(1);
-            mct::rct_inverse(&mut first[0], &mut second[0], &mut third[0]);
-        } else {
-            let mut c0f: Vec<f32> = comp_bufs[0].iter().map(|&v| v as f32).collect();
-            let mut c1f: Vec<f32> = comp_bufs[1].iter().map(|&v| v as f32).collect();
-            let mut c2f: Vec<f32> = comp_bufs[2].iter().map(|&v| v as f32).collect();
-            mct::ict_inverse(&mut c0f, &mut c1f, &mut c2f);
-            let len = comp_bufs[0].len();
-            for i in 0..len {
-                comp_bufs[0][i] = c0f[i].round() as i32;
-                comp_bufs[1][i] = c1f[i].round() as i32;
-                comp_bufs[2][i] = c2f[i].round() as i32;
-            }
-        }
+    let mut pos = 0usize;
+    for packet in PiIterator::new(image, params) {
+        let res = &mut resolutions[packet.comp as usize][packet.res as usize];
+        let bands = &mut res.precincts[packet.precinct as usize];
+        pos += t2::read_packet(&body[pos..], packet.layer, bands)?;
     }
-
-    // 4. DC level unshift
-    for (ci, comp) in components.iter().enumerate() {
-        if !comp.signed {
-            let shift = 1i32 << (comp.precision - 1);
-            for v in &mut comp_bufs[ci] {
-                *v += shift;
-            }
-        }
-    }
-
-    Ok(TileData {
-        components: comp_bufs,
-        width: out_w,
-        height: out_h,
-    })
+    Ok(())
 }
 
-// ---------------------------------------------------------------------------
-// Public helper: subband/resolution/codeblock counting for tests
-// ---------------------------------------------------------------------------
+fn decode_component(comp: &TileComponent, resolutions: &[Resolution], nl: u32) -> Result<Vec<i32>> {
+    let width = comp.width() as usize;
+    let height = comp.height() as usize;
+    let len = width
+        .checked_mul(height)
+        .ok_or_else(|| Jp2Error::InvalidData("tile-component too large".to_string()))?;
+    let mut buf = vec![0i32; len];
 
-/// Returns the number of subbands for a component with `num_decomp` decomposition levels.
-pub fn num_subbands(num_decomp: u32) -> u32 {
-    if num_decomp == 0 {
-        1
+    for res in resolutions {
+        for (bands, geometry) in res.precincts.iter().zip(&res.geometry) {
+            for ((precinct_band, place), band) in bands.iter().zip(geometry).zip(&res.bands) {
+                decode_precinct_band(&mut buf, width, res, band, precinct_band, place)?;
+            }
+        }
+    }
+
+    let rect = Rect {
+        x0: comp.x0,
+        y0: comp.y0,
+        x1: comp.x1,
+        y1: comp.y1,
+    };
+    dwt::dwt53_inverse_2d_at(&mut buf, rect, nl);
+    Ok(buf)
+}
+
+fn decode_precinct_band(
+    buf: &mut [i32],
+    stride: usize,
+    res: &Resolution,
+    band: &Band,
+    precinct_band: &PrecinctBand,
+    place: &PrecinctBandGeometry,
+) -> Result<()> {
+    for y in 0..precinct_band.height {
+        for x in 0..precinct_band.width {
+            let block = &precinct_band.blocks[(y * precinct_band.width + x) as usize];
+            if block.num_passes == 0 {
+                continue;
+            }
+            let cbx = place.first_x + x;
+            let cby = place.first_y + y;
+            let area = Rect {
+                x0: shl_sat(cbx, res.cblk_w_exp),
+                y0: shl_sat(cby, res.cblk_h_exp),
+                x1: shl_sat(cbx + 1, res.cblk_w_exp),
+                y1: shl_sat(cby + 1, res.cblk_h_exp),
+            }
+            .intersect(&band.rect);
+
+            let numbps = band
+                .max_bitplanes
+                .checked_sub(block.zero_bitplanes)
+                .ok_or_else(|| {
+                    Jp2Error::InvalidData(format!(
+                        "code-block with {} zero bit-planes in a sub-band of {}",
+                        block.zero_bitplanes, band.max_bitplanes
+                    ))
+                })?;
+            if numbps > MAX_BITPLANES {
+                return Err(Jp2Error::UnsupportedFeature(format!(
+                    "code-block with {numbps} bit-planes; at most {MAX_BITPLANES} are decoded"
+                )));
+            }
+
+            let mut t1 = T1::new(area.width(), area.height());
+            t1.decode_cblk(
+                &block.data,
+                block.num_passes,
+                band.orient,
+                0,
+                numbps,
+                CblkStyle::empty(),
+                &[],
+            )?;
+            let values = t1.get_data_as_i32();
+
+            let w = area.width() as usize;
+            let left = (band.buf_x + area.x0 - band.rect.x0) as usize;
+            let top = (band.buf_y + area.y0 - band.rect.y0) as usize;
+            for (row, chunk) in values.chunks(w.max(1)).enumerate() {
+                let start = (top + row) * stride + left;
+                buf[start..start + chunk.len()].copy_from_slice(chunk);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn level_shift_and_clip(data: &mut [i32], precision: u32, signed: bool) {
+    let half = 1i64 << (precision - 1);
+    let (shift, min, max) = if signed {
+        (0, -half, half - 1)
     } else {
-        1 + 3 * num_decomp
-    }
-}
-
-/// Returns (width, height) of the LL subband at the given resolution level.
-/// Level 0 is the full resolution; level `num_decomp` is the smallest LL.
-pub fn resolution_size(comp_w: u32, comp_h: u32, level: u32) -> (u32, u32) {
-    let mut w = comp_w;
-    let mut h = comp_h;
-    for _ in 0..level {
-        w = (w + 1) / 2;
-        h = (h + 1) / 2;
-    }
-    (w, h)
-}
-
-/// Returns the number of code-blocks needed for a given subband size and code-block size.
-pub fn codeblock_count(sb_w: u32, sb_h: u32, cblk_w: u32, cblk_h: u32) -> u32 {
-    if sb_w == 0 || sb_h == 0 {
-        return 0;
-    }
-    let nx = (sb_w + cblk_w - 1) / cblk_w;
-    let ny = (sb_h + cblk_h - 1) / cblk_h;
-    nx * ny
-}
-
-/// Compute subband dimensions for the given decomposition level (1-based) and orientation.
-/// Returns (width, height).
-/// `level` is 1-based (1 = finest detail, num_decomp = coarsest detail).
-/// For level 0 (LL at coarsest), use `resolution_size(w, h, num_decomp)`.
-pub fn band_dimensions(comp_w: u32, comp_h: u32, num_decomp: u32, level: u32, orient: Orient) -> (u32, u32) {
-    if level == 0 {
-        // LL band at coarsest level
-        return resolution_size(comp_w, comp_h, num_decomp);
-    }
-    // level is 1..num_decomp
-    // At this DWT level, the LL region being split has size = resolution_size(w, h, level-1)
-    let (rw, rh) = resolution_size(comp_w, comp_h, level - 1);
-    let ll_w = (rw + 1) / 2;
-    let ll_h = (rh + 1) / 2;
-    let hl_w = rw - ll_w;
-    let lh_h = rh - ll_h;
-    match orient {
-        Orient::LL => (ll_w, ll_h),
-        Orient::HL => (hl_w, ll_h),
-        Orient::LH => (ll_w, lh_h),
-        Orient::HH => (hl_w, lh_h),
+        (half, 0, 2 * half - 1)
+    };
+    for v in data {
+        *v = (i64::from(*v) + shift).clamp(min, max) as i32;
     }
 }

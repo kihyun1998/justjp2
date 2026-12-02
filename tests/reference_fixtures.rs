@@ -1,3 +1,6 @@
+mod common;
+
+use common::fixture;
 use justjp2::{Component, Image};
 
 const EXACT: i32 = 0;
@@ -10,13 +13,8 @@ struct Pnm {
     samples: Vec<u8>,
 }
 
-fn fixture_bytes(name: &str) -> Vec<u8> {
-    let path = format!("{}/tests/fixtures/{}", env!("CARGO_MANIFEST_DIR"), name);
-    std::fs::read(&path).unwrap_or_else(|e| panic!("failed to load fixture {name}: {e}"))
-}
-
 fn read_pnm(name: &str) -> Pnm {
-    let data = fixture_bytes(name);
+    let data = fixture(name);
     let mut pos = 0;
     let mut fields = Vec::new();
     while fields.len() < 4 {
@@ -122,10 +120,10 @@ fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32) {
     }
 }
 
-fn assert_decodes_to(fixture: &str, reference: &str, bound: i32) {
-    let image = justjp2::decode(&fixture_bytes(fixture))
-        .unwrap_or_else(|e| panic!("{fixture}: decode failed: {e:?}"));
-    assert_matches(fixture, &image, &read_pnm(reference), bound);
+fn assert_decodes_to(name: &str, reference: &str, bound: i32) {
+    let image =
+        justjp2::decode(&fixture(name)).unwrap_or_else(|e| panic!("{name}: decode failed: {e:?}"));
+    assert_matches(name, &image, &read_pnm(reference), bound);
 }
 
 #[test]
@@ -135,6 +133,8 @@ fn reversible_references_equal_their_sources() {
         ("rgb_lossless.ppm", "src_rgb_29x23.ppm"),
         ("multi_tile.pgm", "src_gray_61x45.pgm"),
         ("multi_res.pgm", "src_gray_61x45.pgm"),
+        ("gray_layers.pgm", "src_gray_61x45.pgm"),
+        ("rgb_layers.ppm", "src_rgb_29x23.ppm"),
     ] {
         let source_image = image_from_pnm(&read_pnm(source));
         assert_matches(reference, &source_image, &read_pnm(reference), EXACT);
@@ -142,15 +142,38 @@ fn reversible_references_equal_their_sources() {
 }
 
 #[test]
-#[ignore = "enabled by #3"]
 fn gray_lossless() {
     assert_decodes_to("gray_lossless.j2k", "gray_lossless.pgm", EXACT);
 }
 
 #[test]
-#[ignore = "enabled by #3"]
+fn gray_lossless_jp2() {
+    assert_decodes_to("gray_lossless.jp2", "gray_lossless.pgm", EXACT);
+}
+
+#[test]
 fn rgb_lossless() {
     assert_decodes_to("rgb_lossless.j2k", "rgb_lossless.ppm", EXACT);
+}
+
+#[test]
+fn gray_layers() {
+    assert_decodes_to("gray_layers.j2k", "gray_layers.pgm", EXACT);
+}
+
+#[test]
+fn rgb_layers() {
+    assert_decodes_to("rgb_layers.j2k", "rgb_layers.ppm", EXACT);
+}
+
+#[test]
+fn unsupported_fixtures_are_refused() {
+    for name in ["gray_lossy.j2k", "rgb_lossy.j2k", "multi_tile.j2k"] {
+        match justjp2::decode(&fixture(name)) {
+            Err(justjp2::Jp2Error::UnsupportedFeature(_)) => {}
+            other => panic!("{name}: expected UnsupportedFeature, got {other:?}"),
+        }
+    }
 }
 
 #[test]
@@ -172,7 +195,6 @@ fn multi_tile() {
 }
 
 #[test]
-#[ignore = "enabled by #5"]
 fn multi_res() {
     assert_decodes_to("multi_res.j2k", "multi_res.pgm", EXACT);
 }

@@ -23,8 +23,6 @@ pub mod types;
 pub use error::{Jp2Error, Result};
 pub use types::CodecFormat;
 
-use tcd::{TcdComponent, TcdParams};
-
 /// An image with one or more components.
 #[derive(Debug, Clone)]
 pub struct Image {
@@ -77,6 +75,10 @@ pub fn decode(data: &[u8]) -> Result<Image> {
 /// # Arguments
 /// * `data` - The encoded JPEG 2000 data
 /// * `reduce` - Number of resolution levels to discard (0 = full resolution)
+///
+/// # Errors
+/// Only `reduce == 0` is decoded yet; a larger value returns
+/// `Jp2Error::UnsupportedFeature`.
 pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     if data.len() < 4 {
         return Err(Jp2Error::InvalidData(
@@ -87,15 +89,12 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     let format = detect_format(data)?;
 
     let (components_data, comp_info) = match format {
-        CodecFormat::Jp2 => {
-            if reduce > 0 {
-                // For JP2, extract the J2K codestream and decode with reduce
-                // For now, only J2K format supports reduce directly
-                jp2::jp2_decode(data)?
-            } else {
-                jp2::jp2_decode(data)?
-            }
+        CodecFormat::Jp2 if reduce > 0 => {
+            return Err(Jp2Error::UnsupportedFeature(
+                "decoding at a reduced resolution".to_string(),
+            ))
         }
+        CodecFormat::Jp2 => jp2::jp2_decode(data)?,
         CodecFormat::J2k => j2k::j2k_decode_with_reduce(data, reduce)?,
     };
 
@@ -195,49 +194,16 @@ pub fn decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<
 }
 
 /// Encode an image as JPEG 2000.
+///
+/// # Errors
+/// Always `Jp2Error::UnsupportedFeature` for now: the earlier encoder wrote a
+/// tile body no other decoder reads, and was withdrawn until it writes
+/// standard packets.
 pub fn encode(image: &Image, params: &EncodeParams) -> Result<Vec<u8>> {
-    if image.components.is_empty() {
-        return Err(Jp2Error::InvalidData(
-            "image has no components".to_string(),
-        ));
-    }
-
-    let comp_info: Vec<TcdComponent> = image
-        .components
-        .iter()
-        .map(|c| TcdComponent {
-            width: c.width,
-            height: c.height,
-            precision: c.precision,
-            signed: c.signed,
-            dx: c.dx,
-            dy: c.dy,
-        })
-        .collect();
-
-    let components_data: Vec<Vec<i32>> = image
-        .components
-        .iter()
-        .map(|c| c.data.clone())
-        .collect();
-
-    let use_mct = image.components.len() >= 3;
-
-    let tcd_params = TcdParams {
-        num_res: params.num_decomp_levels + 1,
-        cblk_w: params.cblk_width,
-        cblk_h: params.cblk_height,
-        reversible: params.lossless,
-        num_layers: 1,
-        use_mct,
-        reduce: 0,
-        max_bytes: None,
-    };
-
-    match params.format {
-        CodecFormat::Jp2 => jp2::jp2_encode(&components_data, &comp_info, &tcd_params),
-        CodecFormat::J2k => j2k::j2k_encode(&components_data, &comp_info, &tcd_params),
-    }
+    let _ = (image, params);
+    Err(Jp2Error::UnsupportedFeature(
+        "encoding: no conforming JPEG 2000 encoder yet".to_string(),
+    ))
 }
 
 /// Auto-detect whether data is JP2 or raw J2K.

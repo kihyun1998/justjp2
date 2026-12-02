@@ -131,7 +131,14 @@ impl<'a> BioReader<'a> {
     }
 
     /// 바이트 경계로 정렬 (남은 비트 버림)
+    ///
+    /// When the last byte read was 0xFF, the byte after it carries the bit
+    /// stuffed after it (T.800 B.10.1) and belongs to what was read, so it is
+    /// consumed too.
     pub fn inalign(&mut self) -> Result<()> {
+        if self.last_was_ff {
+            self.bytein()?;
+        }
         self.bits = 0;
         self.last_was_ff = false;
         Ok(())

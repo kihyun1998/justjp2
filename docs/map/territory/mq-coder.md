@@ -20,7 +20,7 @@ Read from the source and its tests; not compared with T.800 or OpenJPEG in this 
 - Tests: `tests/phase2_mqc.rs`
 
 ## Reference behaviour
-**None.** Every test is a round trip through this crate's own encoder and decoder; no known-answer vector from the standard or from OpenJPEG is in the repo.
+- The decoder reads OpenJPEG-made code-blocks: every reversible single-tile fixture decodes to OpenJPEG's output (`tests/reference_fixtures.rs`, 2026-12-02). The encoder is checked only by round trips; no known-answer vector from the standard is in the repo.
 
 ## Cross-cutting invariants
 **None.**

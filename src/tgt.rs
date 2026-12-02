@@ -42,11 +42,13 @@ pub struct TgtTree {
 
 impl TgtTree {
     /// 새 태그 트리 생성
+    ///
+    /// A dimension of zero is taken as one, so the tree always has a root.
     pub fn create(num_leafs_h: u32, num_leafs_v: u32) -> Self {
         let mut levels = Vec::new();
         let mut total_nodes = 0usize;
-        let mut w = num_leafs_h;
-        let mut h = num_leafs_v;
+        let mut w = num_leafs_h.max(1);
+        let mut h = num_leafs_v.max(1);
 
         loop {
             levels.push((total_nodes, w, h));
@@ -161,14 +163,19 @@ impl TgtTree {
         }
     }
 
-    /// 태그 트리 디코딩
+    /// Decode the leaf at (`leaf_h`, `leaf_v`) against `threshold` (T.800 B.10.2).
+    ///
+    /// Reads only the bits needed to tell whether the leaf's value is below
+    /// `threshold`, continuing from what earlier calls on this tree learned.
+    /// Returns `Some(value)` when it is, `None` when the value is known only
+    /// to be at least `threshold`.
     pub fn decode(
         &mut self,
         bio: &mut BioReader,
         leaf_h: u32,
         leaf_v: u32,
         threshold: i32,
-    ) -> Result<i32> {
+    ) -> Result<Option<i32>> {
         let path = self.collect_path(leaf_h, leaf_v);
 
         let mut low = 0i32;
@@ -202,7 +209,8 @@ impl TgtTree {
             }
         }
 
-        Ok(self.nodes[self.node_index(0, leaf_h, leaf_v)].value)
+        let leaf = &self.nodes[self.node_index(0, leaf_h, leaf_v)];
+        Ok(leaf.known.then_some(leaf.value))
     }
 
     /// 레벨과 좌표로 노드 인덱스 계산

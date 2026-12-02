@@ -10,7 +10,8 @@ How failure is reported: the `Jp2Error` enum and the `Result` alias, and the lin
 Read from the source only.
 - `Jp2Error` has seven variants: `Io`, `InvalidMarker`, `InvalidData`, `UnsupportedFeature`, `BufferTooSmall`, `OutOfBounds`, `InvalidState`. It implements `Display`, `Error` and `From<std::io::Error>`, and is `Send + Sync` (`tests/phase0_error.rs`).
 - Byte-level reads are checked: `SliceReader` returns an error past the end (see [byte-io](byte-io.md)).
-- Above that level, sizes taken from the input are used unchecked, so a malformed file can panic instead of returning an error. The sites are under *Known holes / open*.
+- The decoder answers a codestream it does not read yet with `UnsupportedFeature` and one that breaks T.800 with `InvalidData`; [codestream-framing](codestream-framing.md) draws that line. `OutOfBounds` comes from data that ends early (the bit reader, `SliceReader`).
+- Above the byte level, some sizes taken from the input are still used unchecked, so a malformed file can panic or exhaust memory instead of returning an error. The sites are under *Known holes / open*.
 - The crate contains no `unsafe` (grep over `src/`, 2026-12-02), so a panic is the worst outcome, not memory unsafety.
 
 ## Code
@@ -28,10 +29,7 @@ Read from the source only.
 - [htj2k-stub](htj2k-stub.md) — `ht_decode_cblk` returns `Result<_, String>`, outside this enum.
 
 ## Known holes / open
-Unbounded or unchecked outside input, read from the source and not run:
-- `j2k::j2k_decode_with_reduce` allocates `out_w * out_h` per component from SIZ with no cap, and the `u32` product can overflow.
-- `j2k — ceil_div` divides by `tile_width` / `tile_height` from SIZ; zero panics. `width - tile_x_offset` underflows when the offset exceeds the size.
-- `tcd::decode_tile` slices `data[data_offset..data_offset + data_len]` and indexes the component and subband lists with values read from the tile body.
-- `tcd — encode_tile` / `decode_tile` compute `1 << (precision - 1)`; Ssiz allows a precision the shift cannot hold, and 0 underflows.
+Unbounded or unchecked outside input, read from the source and not run (Tracked: #6):
+- `tcd::decode_component` allocates `width * height` per component from SIZ; the product is checked for overflow but not capped, so a large declared image exhausts memory before any packet is read. `t2::PrecinctBand::new` allocates one `CodeBlock` per code-block of a precinct band, up to `2^15 / 4` across and down.
 - `jp2::jp2_decode` computes `length - header_size` for each box; a declared length below the header size underflows.
-- No fuzzing or malformed-input test exists.
+- No fuzzing exists. `tests/phase9_j2k.rs` cuts the tile data of one fixture at every length and patches its header fields, and each gives an error.

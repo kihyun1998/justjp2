@@ -24,7 +24,7 @@ Read from `.github/workflows/ci.yml`.
 
 ## Blast radius
 - [crate-packaging](crate-packaging.md) — the 1.80.0 matrix entry is the only thing holding `rust-version` true; the two must change together.
-- [reference-comparison](reference-comparison.md) — a green `test` job says the round trips agree with themselves, nothing about conformance.
+- [reference-comparison](reference-comparison.md) — the `test` job runs the fixture comparisons, so a green one says the single-tile reversible fixtures decode to OpenJPEG's output.
 
 ## Known holes / open
 - The workflow has never passed. Both runs on record (2026-03-20, the latest at `c407601`) failed in `fmt` and `clippy`; `check` and all six `test` jobs succeeded (`gh run list`, `gh run view`, 2026-12-02).

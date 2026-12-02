@@ -15,7 +15,7 @@ Read from the source only.
 
 ## Code
 - `src/lib.rs — decode_region`
-- Tests: `tests/phase12_roi.rs`
+- Tests: `tests/phase12_roi.rs` (on `gray_layers.j2k`)
 
 ## Reference behaviour
 **None.**
@@ -28,5 +28,5 @@ Read from the source only.
 - [reduced-resolution-decoding](reduced-resolution-decoding.md) — the two cannot be combined: there is no region decode at a reduced size.
 
 ## Known holes / open
-- The `dx` / `dy` arithmetic is unreachable with real data: the decoder gives every component the full grid size (see [codestream-framing](codestream-framing.md)).
+- The `dx` / `dy` arithmetic is unreachable: sub-sampled codestreams are refused (see [codestream-framing](codestream-framing.md)). Tracked: #6.
 - Partial decode, as the roadmap describes it, is not built.

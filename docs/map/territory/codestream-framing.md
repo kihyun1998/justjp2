@@ -1,42 +1,45 @@
 # codestream-framing
 
 ## What it is
-The J2K codestream outside the tile bodies: the marker segments (SOC, SIZ, COD, QCD, SOT, SOD, EOC), the main header built from and turned back into coding parameters, and the walk from tile-part to tile-part.
+The J2K codestream outside the tile bodies: the marker segments (SOC, SIZ, COD, QCD, SOT, SOD, EOC and the ones skipped or refused), the main header turned into decoding parameters, and the tile-part that carries the tile's data. T.800 Annex A.
 
 ## Governing decisions
-**None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02); its Annex A is the marker syntax.
+**None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02). That a codestream the decoder cannot decode exactly is refused with `UnsupportedFeature` rather than decoded into a wrong image is the scope of #3 as the maintainer confirmed it (2026-12-02).
 
 ## Design model
-Read from the source only.
-- The writer emits SOC, SIZ, COD, QCD, then one SOT + SOD + body per tile (one tile-part each), then EOC.
-- SIZ: `Ssiz` packs the sign in bit 7 and precision minus one in bits 0..6 (`build_siz`, `build_siz_tiled`, undone by `siz_to_components`). Offsets are always written as 0.
-- COD is written with a fixed coding style 0, LRCP, code-block style 0, and the 5/3-or-9/7 flag. On read, only decomposition levels, code-block size, layer count, MCT flag and transform are used (`header_to_params`); progression order, coding style (precincts, SOP, EPH) and code-block style are parsed and ignored.
-- QCD is written as a placeholder: style 0 with all-zero exponents for reversible, style 2 with every step `0x0020` for irreversible, guard bits 0. The decoder parses QCD, requires it, and uses none of it.
-- Any other main-header marker (COC, QCC, POC, COM, CAP, TLM, PLT…) is skipped by its length. Markers inside a tile-part header between SOT and SOD are not accepted: SOD must follow SOT directly.
-- A tile body's length is `Psot - 14`; `Psot` of 14 or less means "to the end, minus EOC".
-- Input bound: segment lengths bound each read through `SliceReader`; SIZ's size, tile size and component count bound nothing downstream (see [error-model](error-model.md)).
+Read from the source and run, 2026-12-02.
+- `read_main_header` walks the main header from SOC to the first SOT, SOD or EOC, parsing SIZ, COD and QCD and skipping every other segment by its length, and returns the codes it skipped. `j2k_read_header` returns only the three segments; `j2k_decode` then checks them (`check_main_header`).
+- Skipped and accepted: TLM, PLM, CRG and COM, the informational and pointer segments of T.800 Table A.2. Refused with `UnsupportedFeature`: COC, QCC, RGN, POC, PPM, and any code not in Table A.2 (a Part 2 or Part 15 extension may change decoding).
+- SIZ: one tile only (`ceil((Xsiz − XTOsiz) / XTsiz) × ceil((Ysiz − YTOsiz) / YTsiz)` must be 1), no image offset, no sub-sampling, precision at most 30. A zero tile size, a zero sub-sampling factor, an empty image area, a tile offset beyond the image offset (B-3) and a precision above 38 are `InvalidData`.
+- COD: Scod bits for precinct sizes, SOP, EPH and any reserved bit, progression orders other than LRCP, any code-block style bit (the HT bit `0x40` among them) and the 9/7 transform are refused; a progression above 4, zero layers, an MCT value above 1, more than 32 levels, code-block exponents above 8 or summing above 8 (T.800 A.6.1) and a transform above 1 are `InvalidData`. `read_cod` skips the precinct-size bytes so the walk stays aligned.
+- QCD: a quantization style other than 0 is refused for the reversible transform; fewer than `1 + 3·NL` exponents is `InvalidData`. Guard bits (Sqcd bits 5–7) and each exponent (SPqcd bits 3–7) become the bands' Mb (see [tile-pipeline](tile-pipeline.md)). `read_qcd` skips a byte left over by an odd length.
+- The tile-part: `Isot` must be 0; `TPsot` not 0 or `TNsot` above 1 is refused; between SOT and SOD, PLT and COM are skipped, COD, COC, QCD, QCC, RGN, POC and PPT refused, anything else `InvalidData`. The body runs from after SOD to `SOT + Psot`, or to EOC when `Psot` is 0 (A.4.2); a `Psot` that ends before SOD or past the data is `InvalidData`. A second SOT right after the body is refused.
+- Tile and tile-component rectangles follow B-7 to B-12 (`max(XTOsiz, XOsiz)`, `min(XTOsiz + XTsiz, Xsiz)`, divided by the sub-sampling factor with rounding up), so lifting a refusal later changes no geometry.
+- There is no codestream writer. `write_siz`, `write_cod`, `write_qcd` and `write_sot` remain, used by tests.
 
 ## Code
 - `src/marker.rs — read_marker`, `SizMarker`, `SizComp`, `read_siz`, `write_siz`, `CodMarker`, `read_cod`, `write_cod`, `QcdMarker`, `read_qcd`, `write_qcd`, `SotMarker`, `read_sot`, `write_sot`, the marker constants
-- `src/j2k.rs — J2kHeader`, `j2k_read_header`, `j2k_encode`, `j2k_decode_with_reduce` (the marker loops), `build_siz`, `build_siz_tiled`, `build_cod`, `build_qcd`, `siz_to_components`, `header_to_params`, `log2_u32`
+- `src/j2k.rs — J2kHeader`, `j2k_decode`, `j2k_decode_with_reduce`, `j2k_read_header`, `read_main_header`, `check_main_header`, `read_tile_part`, `skip_segment`
 - Tests: `tests/phase9_j2k.rs`, `tests/phase11_compat.rs`
 
 ## Reference behaviour
-- Main headers of five OpenJPEG-made files parse to the expected SIZ and COD values (`tests/phase11_compat.rs`, run 2026-12-02). Decoding the same files past the header fails with `InvalidData("encoded tile header truncated")`, so the sample comparisons in `tests/reference_fixtures.rs` are ignored until #3 to #5 (see [reference-comparison](reference-comparison.md)).
+- Main headers of the OpenJPEG-made fixtures parse to the expected SIZ and COD values (`tests/phase11_compat.rs`), and the single-tile reversible ones decode exactly (`tests/reference_fixtures.rs`), 2026-12-02.
+- Each refusal and each `InvalidData` above is checked by patching one field of `gray_lossless.j2k`, with the error message naming the cause (`tests/phase9_j2k.rs`); the irreversible and multi-tile fixtures are refused (`tests/reference_fixtures.rs — unsupported_fixtures_are_refused`).
 
 ## Cross-cutting invariants
-- [tile-bounds](../invariant/tile-bounds.md) — the tile walk places each body by its `Isot` index on the grid SIZ declares.
+- [tile-bounds](../invariant/tile-bounds.md) — the tile rectangle is computed in `j2k_decode`.
 
 ## Blast radius
-- [tile-body-format](tile-body-format.md) — what sits between SOD and the next SOT is not what the header declares; honouring more of COD or QCD changes nothing until that body is the standard one.
-- [tile-pipeline](tile-pipeline.md) — `header_to_params` is the only source of decode parameters; a field it drops is a field the pipeline cannot honour.
-- [quantization](quantization.md) — QCD's written values describe steps that are never applied.
-- [jp2-container](jp2-container.md) — IHDR restates SIZ.
-- [htj2k-stub](htj2k-stub.md) — a CAP segment or the HT bit in the code-block style is skipped or ignored here, so an HT stream is not rejected at the header.
+- [tile-body-format](tile-body-format.md) — what the body may contain is what this layer lets through; a refusal lifted here must come with the body syntax it implies.
+- [tile-pipeline](tile-pipeline.md) — `TileCoding` and `TileComponent` are the only parameters the decoder gets; a field not carried is a field it cannot honour.
+- [quantization](quantization.md) — QCD's exponents and guard bits decide the bit-plane count.
+- [jp2-container](jp2-container.md) — IHDR restates SIZ and is not checked against it.
+- [htj2k-stub](htj2k-stub.md) — an HT codestream is refused here: its code-block style bit, and CAP as a code outside Table A.2.
+- [error-model](error-model.md) — the line between `UnsupportedFeature` (valid, not read yet) and `InvalidData` (not valid) is drawn here.
 
 ## Known holes / open
-- `siz_to_components` gives every component the full `Xsiz` × `Ysiz` size and ignores `XRsiz` / `YRsiz`: sub-sampled components are not supported, on either side. The encoder also takes the grid size from component 0.
-- Image offsets (`XOsiz`, `YOsiz`) are parsed and not subtracted from the image size.
-- Multiple tile-parts per tile, and tile-part headers carrying COD/QCD/POC/PLT, are not handled.
-- Precincts, SOP and EPH are not handled; the default precinct size is assumed by saying nothing.
+- Several tiles and tile-parts, tile-part headers with COD/QCD, other progressions, POC, precinct sizes, SOP/EPH, code-block styles. Tracked: #5.
+- The irreversible transform and quantization styles 1 and 2. Tracked: #4.
+- Sub-sampling and image or tile offsets. Tracked: #6.
+- COC, QCC and RGN are refused, not read; no issue names them.
 - `write_siz` writes `Lsiz` as a `u16` of `38 + 3 * Csiz` without checking the component count fits.
