@@ -22,7 +22,7 @@ Read from the source only.
 - Tests: `tests/phase9_j2k.rs`, `tests/phase11_compat.rs`
 
 ## Reference behaviour
-- Main headers of five OpenJPEG-made files parse to the expected SIZ and COD values (`tests/phase11_compat.rs`). That is the only comparison with a reference in the repo, and it stops at the header (see [reference-comparison](reference-comparison.md)).
+- Main headers of five OpenJPEG-made files parse to the expected SIZ and COD values (`tests/phase11_compat.rs`, run 2026-12-02). Decoding the same files past the header fails with `InvalidData("encoded tile header truncated")`, so the sample comparisons in `tests/reference_fixtures.rs` are ignored until #3 to #5 (see [reference-comparison](reference-comparison.md)).
 
 ## Cross-cutting invariants
 - [tile-bounds](../invariant/tile-bounds.md) — the tile walk places each body by its `Isot` index on the grid SIZ declares.

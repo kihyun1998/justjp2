@@ -30,7 +30,7 @@ Read from the source only.
 - [quantization](quantization.md) — that maximum, and the guard bits, come from QCD.
 - [codestream-framing](codestream-framing.md) — the fields of COD that are ignored today (progression, precincts, SOP/EPH, code-block style) are exactly the ones packets need.
 - [rate-limiting](rate-limiting.md) — truncation cuts this container at a byte count.
-- [reference-comparison](reference-comparison.md) — the fixtures become decodable, and the comparison can go past the header.
+- [reference-comparison](reference-comparison.md) — the ignored decoding tests in `tests/reference_fixtures.rs` go green as standard tile bodies are read.
 - [crate-packaging](crate-packaging.md) — the README and changelog describe the published crate as a full Part 1 codec.
 
 ## Known holes / open

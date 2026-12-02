@@ -20,7 +20,7 @@ Read from the source only. **Nothing in `encode` or `decode` calls this module**
 - Tests: `tests/phase7_t2.rs`
 
 ## Reference behaviour
-**None.** No packet from a reference stream was ever parsed; the OpenJPEG fixtures stop at the main header (see [reference-comparison](reference-comparison.md)).
+**None.** No packet from a reference stream was ever parsed: every OpenJPEG fixture fails to decode past its main header, and the tests that compare its samples are ignored until #3 to #5 (see [reference-comparison](reference-comparison.md)).
 
 ## Cross-cutting invariants
 **None.**

@@ -29,7 +29,7 @@ Read from the files named under *Code*.
 - [tile-body-format](tile-body-format.md) — the README ("Encode/Decode JP2 file format and raw J2K codestreams", "following ITU-T T.800") and the changelog ("Full JPEG 2000 Part 1 encode/decode") describe a conforming codec; the published versions are not one. Tracked: #1.
 - [ci](ci.md) — `rust-version` is tested there and nowhere else.
 - [parallel-tile-encoding](parallel-tile-encoding.md) — `rayon` is not optional.
-- [reference-comparison](reference-comparison.md) — excluding the fixtures leaves `tests/phase11_compat.rs` in the package unable to run.
+- [reference-comparison](reference-comparison.md) — excluding the fixtures leaves `tests/phase11_compat.rs` and `tests/reference_fixtures.rs` in the package unable to run.
 
 ## Known holes / open
 - The README's License section says "Apache-2.0"; the manifest and `LICENSE.md` say `MIT OR Apache-2.0`.

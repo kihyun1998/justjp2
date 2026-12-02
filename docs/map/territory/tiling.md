@@ -19,7 +19,7 @@ Read from the source only.
 - Tests: `tests/phase9_j2k.rs` (multi-tile cases), `tests/phase12_threads.rs`
 
 ## Reference behaviour
-- `tests/fixtures/multi_tile.j2k` (16×16, 8×8 tiles) has its header parsed and its tile count computed in the test itself; its tiles are not decoded (`tests/phase11_compat.rs — compat_multi_tile`).
+- `tests/fixtures/multi_tile.j2k` (61×45, 32×32 tiles, the right and bottom ones partial) has its header parsed and its tile count computed in the test itself (`tests/phase11_compat.rs — compat_multi_tile`). Its decode is compared with OpenJPEG's output in `tests/reference_fixtures.rs — multi_tile`, ignored until #5.
 
 ## Cross-cutting invariants
 - [tile-bounds](../invariant/tile-bounds.md) — the rectangle of a tile is computed in three places.

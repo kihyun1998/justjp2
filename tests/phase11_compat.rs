@@ -16,10 +16,10 @@ fn compat_decode_gray_lossless() {
     let data = load_fixture("gray_lossless.j2k");
     let header = justjp2::j2k::j2k_read_header(&data).unwrap();
     assert_eq!(header.siz.num_comps, 1);
-    assert_eq!(header.siz.width, 8);
-    assert_eq!(header.siz.height, 8);
-    assert_eq!(header.siz.tile_width, 8);
-    assert_eq!(header.siz.tile_height, 8);
+    assert_eq!(header.siz.width, 29);
+    assert_eq!(header.siz.height, 23);
+    assert_eq!(header.siz.tile_width, 29);
+    assert_eq!(header.siz.tile_height, 23);
 
     // Component info
     assert_eq!(header.siz.comps.len(), 1);
@@ -37,8 +37,8 @@ fn compat_decode_rgb_lossless() {
     let data = load_fixture("rgb_lossless.j2k");
     let header = justjp2::j2k::j2k_read_header(&data).unwrap();
     assert_eq!(header.siz.num_comps, 3);
-    assert_eq!(header.siz.width, 8);
-    assert_eq!(header.siz.height, 8);
+    assert_eq!(header.siz.width, 29);
+    assert_eq!(header.siz.height, 23);
 
     for comp in &header.siz.comps {
         assert_eq!(comp.precision & 0x7F, 7); // 8-bit
@@ -56,30 +56,21 @@ fn compat_decode_lossy() {
     let data = load_fixture("gray_lossy.j2k");
     let header = justjp2::j2k::j2k_read_header(&data).unwrap();
     assert_eq!(header.siz.num_comps, 1);
-    assert_eq!(header.siz.width, 8);
-    assert_eq!(header.siz.height, 8);
-
-    // openjpeg with -r 10 may still use 5/3 reversible depending on settings.
-    // Just verify the transform field is valid (0 or 1).
-    assert!(
-        header.cod.transform <= 1,
-        "transform should be 0 (9/7) or 1 (5/3), got {}",
-        header.cod.transform
-    );
+    assert_eq!(header.siz.width, 29);
+    assert_eq!(header.siz.height, 23);
+    assert_eq!(header.cod.transform, 0);
 }
 
 #[test]
 fn compat_multi_tile() {
-    // Parse header of a multi-tile J2K file (16x16 image, 8x8 tiles)
     let data = load_fixture("multi_tile.j2k");
     let header = justjp2::j2k::j2k_read_header(&data).unwrap();
-    assert_eq!(header.siz.width, 16);
-    assert_eq!(header.siz.height, 16);
-    assert_eq!(header.siz.tile_width, 8);
-    assert_eq!(header.siz.tile_height, 8);
+    assert_eq!(header.siz.width, 61);
+    assert_eq!(header.siz.height, 45);
+    assert_eq!(header.siz.tile_width, 32);
+    assert_eq!(header.siz.tile_height, 32);
     assert_eq!(header.siz.num_comps, 1);
 
-    // 16x16 with 8x8 tiles = 4 tiles
     let ntx = (header.siz.width + header.siz.tile_width - 1) / header.siz.tile_width;
     let nty = (header.siz.height + header.siz.tile_height - 1) / header.siz.tile_height;
     assert_eq!(ntx * nty, 4);
@@ -87,15 +78,9 @@ fn compat_multi_tile() {
 
 #[test]
 fn compat_multi_resolution() {
-    // Parse header of a multi-resolution J2K file (4 resolution levels)
     let data = load_fixture("multi_res.j2k");
     let header = justjp2::j2k::j2k_read_header(&data).unwrap();
-    assert_eq!(header.siz.width, 16);
-    assert_eq!(header.siz.height, 16);
-    // COD should have num_decomp >= 3 for 4 resolution levels
-    assert!(
-        header.cod.num_decomp >= 3,
-        "expected >= 3 decomp levels, got {}",
-        header.cod.num_decomp
-    );
+    assert_eq!(header.siz.width, 61);
+    assert_eq!(header.siz.height, 45);
+    assert_eq!(header.cod.num_decomp, 5);
 }
