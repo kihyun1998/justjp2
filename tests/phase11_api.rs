@@ -8,10 +8,14 @@ use justjp2::{decode, decode_with_reduce, encode, Component, EncodeParams, Image
 fn gray_image(width: u32, height: u32) -> Image {
     let data = (0..width * height).map(|i| (i % 256) as i32).collect();
     Image {
+        x0: 0,
+        y0: 0,
         width,
         height,
         components: vec![Component {
             data,
+            x0: 0,
+            y0: 0,
             width,
             height,
             precision: 8,

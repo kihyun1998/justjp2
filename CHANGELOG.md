@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the inverse ICT follows G.3. On the 8-bit reference fixtures the
   output is within 1 of OpenJPEG's at every sample; OpenJPEG scales the
   9/7 high band by a constant slightly off 2/K, so higher bit depths can
-  differ by more. QCC (per-component quantization) is still refused.
+  differ by more.
 - A QCD quantization style that T.800 does not pair with the wavelet
   transform (the 9/7 with style 0, the 5/3 with style 1 or 2, a reserved
   style) is `Jp2Error::InvalidData`; the 5/3 pairings were
@@ -61,12 +61,57 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   step of a sub-band, and `quantize::dequantize_band` now reconstructs
   real-valued coefficients from `t1::T1::decode_cblk_doubled`'s output;
   `quantize::nominal_range` and `quantize::derive_step_sizes` are added.
-- `tcd::TileCoding` carries `reversible` and one `quantize::StepSize` per
-  sub-band (`step_sizes`) instead of `exponents`.
-- `decode` refuses what it does not read yet (sub-sampling, image offsets,
-  COC, QCC, RGN, POC and PPM/PPT markers, code-block style bits outside
-  T.800, and a JP2 palette, component mapping or channel definition box)
-  with `Jp2Error::UnsupportedFeature`.
+- `tcd::TileCoding` carries `reversible` and, for each component, a
+  `tcd::Quantization` with its guard bits and one `quantize::StepSize` per
+  sub-band, instead of `exponents`.
+- `decode` refuses what it does not read yet (COC, RGN, POC and PPM/PPT
+  markers, code-block style bits outside T.800, and a JP2 palette, component
+  mapping or channel definition box) with `Jp2Error::UnsupportedFeature`.
+- `decode` reads components sub-sampled by any `XRsiz` and `YRsiz`, and any
+  image and tile offsets (T.800 B.2 to B.3). Each component of `Image` is
+  returned at its own size on its own sample grid, not upsampled, with the
+  precision and signedness the codestream declares for it.
+- `decode` reads QCC, in the main header and in a tile's first tile-part
+  header, with T.800 A.6.5's precedence (tile-part QCC, tile-part QCD, main
+  QCC, main QCD), so components of differing depth decode. This reverses the
+  earlier refusal of QCC, which had been kept for want of a fixture to check
+  it against; `depths.j2k` is that fixture. `marker::read_qcc` is added and
+  `j2k::J2kHeader` carries the main header's QCC markers by component index
+  (`qcc`, a `BTreeMap<u16, QcdMarker>`).
+- `Image` and `Component` gain `x0` and `y0`: the image area's corner on the
+  reference grid and each component's first sample on its own grid
+  (T.800 B-1), divided by `2^reduce` with rounding up at a reduced
+  resolution. `Image.width` and `height` are the image area's size, not
+  component 0's; the two differ only when component 0 is sub-sampled. A
+  caller that builds an `Image` or `Component` with a struct literal must set
+  `x0` and `y0` (0 for a codestream without offsets), and a caller that
+  interleaves components must handle a sub-sampled component at its own
+  size, as `width` × `height` samples.
+- `decode_region` takes its rectangle in the pixel coordinates of the
+  decoded image, (0, 0) being the image area's corner, where it took
+  reference grid coordinates before: a caller that passed reference grid
+  coordinates for an image with an offset must now subtract (XOsiz, YOsiz).
+  Each component keeps the samples whose reference grid points fall inside
+  the rectangle, both edges rounded up as B-1 does, where the near edge was
+  rounded down before; for a component that is not sub-sampled the two
+  roundings agree, and only such components without offsets were decoded
+  before.
+- `j2k::j2k_decode`, `j2k::j2k_decode_with_reduce`, `jp2::jp2_decode` and
+  `jp2::jp2_decode_with_reduce` return an `Image`; `tcd::TcdComponent` is
+  removed.
+- An image whose components hold more than `j2k::MAX_SAMPLES` (2^28)
+  samples at full resolution is refused with
+  `Jp2Error::UnsupportedFeature` before anything is allocated for it.
+- `Jp2Error::InvalidData` answers what T.800 does not allow and was used
+  unchecked before: a first tile that ends before the image offset (B-4),
+  more than 16 384 components, the colour transform over first three
+  components of differing sub-sampling or precision (G.2, G.3), a QCC for a
+  component the image does not have or a second QCC for one component in a
+  header, and a JP2 box length shorter than its header or longer than what
+  holds it.
+- The tile decoder compares a tile's packet count with its body length
+  before it allocates the precincts, so a short stream declaring one
+  precinct per sample is refused without allocating them.
 - `encode` returns `Jp2Error::UnsupportedFeature` until a conforming encoder
   exists.
 

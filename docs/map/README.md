@@ -35,7 +35,7 @@ Out of scope, with no note:
 
 ## What the reading found that belongs to no single note
 
-`justjp2` is a decoder built as a pipeline of wrappers: the public API, the JP2 box container, the J2K marker segments, and inside the tile its packets, the block coder, the wavelet transform, the colour transform and the level shift. Since #3 it reads the tile body as T.800 packets ([tile-body-format](territory/tile-body-format.md)) and decodes reversible codestreams exactly, since #4 irreversible ones as T.800 defines them, within 1 of OpenJPEG's output on the 8-bit reference fixtures, and since #5 any tiling, tile-parts, progression order, precincts, SOP/EPH and code-block style, and at a reduced resolution; what it does not read yet it refuses with `UnsupportedFeature` in [codestream-framing](territory/codestream-framing.md). The encoder of 0.1.x wrote a private tile body and was withdrawn: `encode` returns `UnsupportedFeature` (maintainer, 2026-12-02). Tracked: #1.
+`justjp2` is a decoder built as a pipeline of wrappers: the public API, the JP2 box container, the J2K marker segments, and inside the tile its packets, the block coder, the wavelet transform, the colour transform and the level shift. Since #3 it reads the tile body as T.800 packets ([tile-body-format](territory/tile-body-format.md)) and decodes reversible codestreams exactly, since #4 irreversible ones as T.800 defines them, within 1 of OpenJPEG's output on the 8-bit reference fixtures, since #5 any tiling, tile-parts, progression order, precincts, SOP/EPH and code-block style, and at a reduced resolution, and since #6 sub-sampled components, image and tile offsets and QCC, with every size read from the input checked and the decoded image capped ([error-model](territory/error-model.md)); what it does not read yet it refuses with `UnsupportedFeature` in [codestream-framing](territory/codestream-framing.md). The encoder of 0.1.x wrote a private tile body and was withdrawn: `encode` returns `UnsupportedFeature` (maintainer, 2026-12-02). Tracked: #1.
 
 Two modules were built to the roadmap and are called by nothing in `src/`: [batch-transforms](territory/batch-transforms.md), [htj2k-stub](territory/htj2k-stub.md). The encoder-side halves of the block coder, the wavelet and colour transforms, the quantization, the MQ coder, the tag tree and the bit writer stay in the tree with no caller.
 
@@ -82,5 +82,6 @@ Quiet areas
 ## Cross-cutting invariants
 
 - [coder-contexts-across-segments](invariant/coder-contexts-across-segments.md)
+- [input-bounded-sizes](invariant/input-bounded-sizes.md)
 - [subband-layout](invariant/subband-layout.md)
 - [tile-bounds](invariant/tile-bounds.md)

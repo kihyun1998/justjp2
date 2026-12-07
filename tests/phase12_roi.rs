@@ -64,3 +64,33 @@ fn decode_region_out_of_bounds() {
     assert!(decode_region(&bytes, 0, 0, W + 1, H).is_err());
     assert!(decode_region(&bytes, 0, 0, W, H + 1).is_err());
 }
+
+#[test]
+fn a_region_keeps_the_samples_of_each_component_inside_it() {
+    let bytes = fixture("sub_offset_cprl.j2k");
+    let full = decode(&bytes).expect("full decode");
+    let region = decode_region(&bytes, 2, 1, 7, 4).expect("decode_region");
+    assert_eq!(
+        (region.x0, region.y0, region.width, region.height),
+        (7, 4, 5, 3)
+    );
+    let expected = [(7, 4, 5, 3, 2, 1), (4, 2, 2, 2, 1, 0), (3, 2, 1, 2, 1, 0)];
+    for (c, (comp, (x0, y0, w, h, left, top))) in region.components.iter().zip(expected).enumerate()
+    {
+        assert_eq!(
+            (comp.x0, comp.y0, comp.width, comp.height),
+            (x0, y0, w, h),
+            "component {c}"
+        );
+        let source = &full.components[c];
+        for y in 0..h {
+            for x in 0..w {
+                assert_eq!(
+                    comp.data[(y * w + x) as usize],
+                    source.data[((top + y) * source.width + left + x) as usize],
+                    "component {c} at ({x}, {y})"
+                );
+            }
+        }
+    }
+}

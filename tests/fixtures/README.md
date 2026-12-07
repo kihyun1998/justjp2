@@ -40,6 +40,23 @@ For the reversible fixtures the full-resolution reference output is sample for s
 
 `opj_compress` writes no COD or QCD in a tile-part header, so `gen_tile_override.py` (Python 3.12.0, no dependencies) splices `tile_override.j2k` from two encodings of the same image on the same tile grid: the main header and tiles 0 and 3 come from the first, tiles 1 and 2 from the second with its main-header COD and QCD inserted after their SOT and their `Psot` grown to match. `opj_decompress` returns, for each tile, the samples it returns for that tile when decoding its source stream alone (compared 2026-12-02); the two source streams are not kept.
 
+## Sub-sampled, offset and mixed-depth fixtures
+
+`tests/reference_fixtures.rs` compares these with the PGX files (one per component, `<name>_<c>.pgx`, or `<name>_r<reduce>_<c>.pgx` at a reduced resolution) that `gen_components` wrote by decoding each with the OpenJPEG library, and checks each component's position and size against T.800 B-1 and B-14 computed by hand for the SIZ below. Every fixture is a single layer with 64×64 code-blocks, LRCP unless named otherwise, 3 resolutions, no colour transform.
+
+| Fixture | Reference grid (XOsiz, YOsiz)–(Xsiz, Ysiz) | Tiles (XTOsiz, YTOsiz), XTsiz×YTsiz | Components (XRsiz×YRsiz, depth, sign) | Coding | Compared |
+|---|---|---|---|---|---|
+| `sub_420.j2k` | (0, 0)–(29, 23) | one tile | 1×1, 2×2, 2×2; 8 unsigned | 5/3 | exactly, and at reduce 1 |
+| `sub_420_lossy.j2k` | (0, 0)–(29, 23) | one tile | as `sub_420` | 9/7, rate 4:1 | within 1 |
+| `sub_offset_rpcl.j2k`, `sub_offset_pcrl.j2k` | (5, 3)–(66, 48) | (3, 1), 16×16 (4×3) | 1×1, 2×2, 4×2; 8 unsigned | 5/3, precincts 16×8, 8×8 and 4×4 from the finest resolution down, in RPCL and PCRL | exactly; `rpcl` also at reduce 1 |
+| `sub_offset_cprl.j2k` | (5, 3)–(66, 48) | (3, 1), 16×16 (4×3) | 1×1, 2×2, 3×2; 8 unsigned | as `sub_offset_rpcl`, in CPRL | exactly |
+| `offset_gray.j2k` | (7, 5)–(68, 50) | (2, 3), 23×19 (3×3) | 1×1; 8 unsigned | 5/3 | exactly, and at reduce 1 |
+| `depths.j2k` | (0, 0)–(29, 23) | one tile | 1×1 12 unsigned, 1×1 8 signed, 2×1 4 unsigned, 1×2 16 signed | 5/3; OpenJPEG writes a QCC for components 1 to 3 | exactly |
+
+`opj_compress` cannot write these: its PNM reader gives every component the sub-sampling of `-s`, and its raw reader makes each component `w`×`h` while reading only `w·h / (dx·dy)` samples into it, with no regard to the image offset (`bin/jp2/convert.c — pnmtoimage`, `rawtoimage_common`, read from the source, not run), so `gen_components.c` (C, against the OpenJPEG library built below) builds each image with T.800 B-1's component rectangles and encodes it. `opj_decompress` cannot write their references either ([reference-comparison](../../docs/map/territory/reference-comparison.md) says why), so `gen_components <name> <reduce>` decodes through the library and writes PGX with no colour step.
+
+`offset_gray_r1_0.pgx` and `sub_offset_rpcl_r1_0.pgx` are a column and a row larger than T.800 B-14 gives; [reduced-resolution-decoding](../../docs/map/territory/reduced-resolution-decoding.md) says why and how the test treats it.
+
 ## Tool
 
 OpenJPEG 2.5.4, from the `vendor/openjpeg` submodule at `d33cbecc` (`git describe`: `v2.5.4-7`), built on Windows 11 x86-64 with TDM-GCC 10.3.0 and without CMake. `opj_config.h` defines `OPJ_VERSION_MAJOR 2`, `OPJ_VERSION_MINOR 5`, `OPJ_VERSION_BUILD 4`; `opj_config_private.h` defines `OPJ_PACKAGE_VERSION "2.5.4"`, `OPJ_HAVE_MALLOC_H` and `OPJ_HAVE__ALIGNED_MALLOC`; `opj_apps_config.h` only includes `opj_config_private.h`. With those three in `cfg/` and `S` set to `vendor/openjpeg/src`:
@@ -52,6 +69,12 @@ for exe in opj_compress opj_decompress; do
   gcc -O2 -DOPJ_STATIC -Icfg -I$S/lib/openjp2 -I$S/bin/common -I$S/bin/jp2 \
     $S/bin/jp2/$exe.c $COMMON $LIBSRC -lm -o $exe.exe
 done
+```
+
+The generator is built from the same sources, without the two programs' `bin/` files:
+
+```sh
+gcc -O2 -DOPJ_STATIC -Icfg -I$S/lib/openjp2 gen_components.c $LIBSRC -lm -o gen_components.exe
 ```
 
 Whether a CMake build of the same commit writes byte-identical files was not checked. The irreversible fixtures and their reference outputs go through floating point, so another compiler or flags may change them.
@@ -108,5 +131,15 @@ opj_decompress -i tile_lossy.j2k    -o tile_lossy_r1.pgm    -r 1
 ```
 
 `-n` is the number of resolutions (decomposition levels plus one), `-I` selects the 9/7 irreversible transform, `-r 4` asks for a 4:1 compression ratio (a list gives one ratio per layer, `1` meaning lossless), `-b` sets the code-block size, and `-t` sets the tile size. `-p` sets the progression order, `-c` the precinct sizes from the finest resolution down (the last one halved for the resolutions left), `-TP R` one tile-part per resolution, `-SOP` and `-EPH` the markers, and `-M` the code-block style flags as a sum. For `opj_decompress`, `-r` is the number of resolution levels to discard. With three components `opj_compress` turns the colour transform on by default.
+
+The sub-sampled, offset and mixed-depth fixtures and their references, with `gen_components` on the path:
+
+```sh
+gen_components
+for f in sub_420 sub_420_lossy sub_offset_rpcl sub_offset_pcrl sub_offset_cprl offset_gray depths; do
+  gen_components $f 0
+done
+for f in sub_420 sub_offset_rpcl offset_gray; do gen_components $f 1; done
+```
 
 A fixture added for a new case gets its row in the table and its command here.

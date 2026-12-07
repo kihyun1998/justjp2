@@ -23,17 +23,6 @@ use crate::t1::{Orient, MAX_BITPLANES, T1};
 use crate::t2::{self, PacketSyntax, PrecinctBand};
 use crate::types::ProgOrder;
 
-/// Image component info
-#[derive(Debug, Clone)]
-pub struct TcdComponent {
-    pub width: u32,
-    pub height: u32,
-    pub precision: u32,
-    pub signed: bool,
-    pub dx: u32,
-    pub dy: u32,
-}
-
 /// The precinct size exponent when COD signals no precinct sizes (Scod bit 0
 /// clear): PPx = PPy = 15 (T.800 A.6.1).
 pub const DEFAULT_PRECINCT_EXP: u32 = 15;
@@ -62,6 +51,14 @@ pub struct TileCoding {
     /// Whether the inverse colour transform applies to the first three
     /// components: the RCT with the 5/3 transform, the ICT with the 9/7.
     pub use_mct: bool,
+    /// The quantization of each component of the tile, in component order:
+    /// its QCC where one applies, its QCD otherwise.
+    pub quantization: Vec<Quantization>,
+}
+
+/// The quantization of one tile-component, as a QCD or QCC gives it.
+#[derive(Debug, Clone)]
+pub struct Quantization {
     /// Number of guard bits, G.
     pub guard_bits: u32,
     /// The step size (ε_b, μ_b) of each sub-band, in QCD order: the NL·LL
@@ -126,11 +123,11 @@ pub struct Rect {
 }
 
 impl Rect {
-    fn width(&self) -> u32 {
+    pub(crate) fn width(&self) -> u32 {
         self.x1 - self.x0
     }
 
-    fn height(&self) -> u32 {
+    pub(crate) fn height(&self) -> u32 {
         self.y1 - self.y0
     }
 
@@ -216,13 +213,33 @@ struct Resolution {
     geometry: Vec<Vec<PrecinctBandGeometry>>,
 }
 
-fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Resolution> {
-    let nl = coding.num_decomp;
-    let res_rect = resolution_rect(tile_comp, nl, r);
+fn resolution_pi(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<(Rect, PiResolution)> {
+    let res_rect = resolution_rect(tile_comp, coding.num_decomp, r);
     let (ppx, ppy) = *coding
         .precinct_exps
         .get(r as usize)
         .ok_or_else(|| Jp2Error::InvalidData(format!("no precinct size for resolution {r}")))?;
+    let (precincts_across, precincts_down) = precinct_count(res_rect, ppx, ppy);
+    let pi = PiResolution {
+        x0: res_rect.x0,
+        y0: res_rect.y0,
+        ppx,
+        ppy,
+        precincts_across,
+        precincts_down,
+    };
+    Ok((res_rect, pi))
+}
+
+fn build_resolution(
+    tile_comp: Rect,
+    coding: &TileCoding,
+    quantization: &Quantization,
+    r: u32,
+    (res_rect, pi): (Rect, PiResolution),
+) -> Result<Resolution> {
+    let nl = coding.num_decomp;
+    let (ppx, ppy) = (pi.ppx, pi.ppy);
 
     let (band_ppx, band_ppy) = if r == 0 {
         (ppx, ppy)
@@ -233,10 +250,10 @@ fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Reso
     let cblk_h_exp = coding.cblk_h_exp.min(band_ppy);
 
     let step_and_bitplanes = |index: usize| -> Result<(StepSize, u32)> {
-        let step = *coding.step_sizes.get(index).ok_or_else(|| {
+        let step = *quantization.step_sizes.get(index).ok_or_else(|| {
             Jp2Error::InvalidData(format!("QCD has no exponent for sub-band {index}"))
         })?;
-        let max_bitplanes = (coding.guard_bits + u32::from(step.exponent))
+        let max_bitplanes = (quantization.guard_bits + u32::from(step.exponent))
             .checked_sub(1)
             .ok_or_else(|| {
                 Jp2Error::InvalidData("sub-band with no bit-planes (G + exponent = 0)".to_string())
@@ -274,14 +291,13 @@ fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Reso
             .collect::<Result<Vec<_>>>()?
     };
 
-    let (precincts_across, precincts_down) = precinct_count(res_rect, ppx, ppy);
     let first_px = res_rect.x0 >> ppx;
     let first_py = res_rect.y0 >> ppy;
 
     let mut precincts = Vec::new();
     let mut geometry = Vec::new();
-    for py in 0..precincts_down {
-        for px in 0..precincts_across {
+    for py in 0..pi.precincts_down {
+        for px in 0..pi.precincts_across {
             let mut bands_here = Vec::with_capacity(bands.len());
             let mut geometry_here = Vec::with_capacity(bands.len());
             for band in &bands {
@@ -313,14 +329,7 @@ fn build_resolution(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<Reso
     }
 
     Ok(Resolution {
-        pi: PiResolution {
-            x0: res_rect.x0,
-            y0: res_rect.y0,
-            ppx,
-            ppy,
-            precincts_across,
-            precincts_down,
-        },
+        pi,
         bands,
         cblk_w_exp,
         cblk_h_exp,
@@ -354,11 +363,42 @@ pub fn decode_tile(
         ))
     })?;
 
-    let mut resolutions: Vec<Vec<Resolution>> = Vec::with_capacity(components.len());
-    for comp in components {
-        resolutions.push(
+    let pis = components
+        .iter()
+        .map(|comp| {
             (0..=nl)
-                .map(|r| build_resolution(comp.rect(), coding, r))
+                .map(|r| resolution_pi(comp.rect(), coding, r))
+                .collect::<Result<Vec<_>>>()
+        })
+        .collect::<Result<Vec<_>>>()?;
+
+    let precincts: u64 = pis
+        .iter()
+        .flatten()
+        .map(|(_, pi)| u64::from(pi.precincts_across) * u64::from(pi.precincts_down))
+        .sum();
+    let packets = precincts.saturating_mul(u64::from(coding.num_layers));
+    if packets > body.len() as u64 {
+        return Err(Jp2Error::InvalidData(format!(
+            "{packets} packets cannot fit in a tile body of {} bytes",
+            body.len()
+        )));
+    }
+
+    if coding.quantization.len() != components.len() {
+        return Err(Jp2Error::InvalidData(format!(
+            "quantization for {} components in a tile of {}",
+            coding.quantization.len(),
+            components.len()
+        )));
+    }
+    let mut resolutions: Vec<Vec<Resolution>> = Vec::with_capacity(components.len());
+    for ((comp, comp_pis), quantization) in components.iter().zip(pis).zip(&coding.quantization) {
+        resolutions.push(
+            comp_pis
+                .into_iter()
+                .zip(0..)
+                .map(|(pi, r)| build_resolution(comp.rect(), coding, quantization, r, pi))
                 .collect::<Result<Vec<_>>>()?,
         );
     }
@@ -426,19 +466,6 @@ fn read_packets(
             resolutions: comp_resolutions.iter().map(|res| res.pi.clone()).collect(),
         })
         .collect();
-
-    let precincts: u64 = resolutions
-        .iter()
-        .flatten()
-        .map(|res| u64::from(res.pi.precincts_across) * u64::from(res.pi.precincts_down))
-        .sum();
-    let packets = precincts.saturating_mul(u64::from(coding.num_layers));
-    if packets > body.len() as u64 {
-        return Err(Jp2Error::InvalidData(format!(
-            "{packets} packets cannot fit in a tile body of {} bytes",
-            body.len()
-        )));
-    }
 
     let mut pos = 0usize;
     for packet in pi::packet_order(
@@ -600,14 +627,16 @@ mod tests {
             packet_syntax: PacketSyntax::default(),
             reversible: true,
             use_mct: false,
-            guard_bits: 2,
-            step_sizes: vec![
-                StepSize {
-                    exponent: 8,
-                    mantissa: 0
-                };
-                7
-            ],
+            quantization: vec![Quantization {
+                guard_bits: 2,
+                step_sizes: vec![
+                    StepSize {
+                        exponent: 8,
+                        mantissa: 0
+                    };
+                    7
+                ],
+            }],
         };
         let tile_comp = Rect {
             x0: 13,
@@ -617,7 +646,7 @@ mod tests {
         };
         let found: Vec<_> = (0..=2)
             .map(|r| {
-                let pi = build_resolution(tile_comp, &coding, r).unwrap().pi;
+                let (_, pi) = resolution_pi(tile_comp, &coding, r).unwrap();
                 (
                     pi.x0,
                     pi.y0,

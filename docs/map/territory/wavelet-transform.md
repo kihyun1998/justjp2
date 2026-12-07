@@ -34,5 +34,5 @@ Both read from the source and checked against T.800 (11/2015 edition) F.3, F.4 a
 - [block-coding](block-coding.md) — coefficient growth per level decides how many bit-planes a block has.
 
 ## Known holes / open
-- The 9/7 at odd origins is checked against OpenJPEG by one fixture, `tile_odd_lossy.j2k` (23×19 tiles, 8-bit, within 1, 3 of 2745 samples differing by 1; ignoring the origin's parity in the 9/7 inverse turns it red, 2026-12-02), and against T.800 through the second transcription in `tests/phase4_dwt.rs`. Odd origins from image offsets are refused (#6).
+- The 9/7 at odd origins is checked against OpenJPEG by one fixture, `tile_odd_lossy.j2k` (23×19 tiles, 8-bit, within 1, 3 of 2745 samples differing by 1; ignoring the origin's parity in the 9/7 inverse turns it red, 2026-12-02), and against T.800 through the second transcription in `tests/phase4_dwt.rs`. Odd origins from image offsets and sub-sampling reach the 5/3 in `offset_gray.j2k` and the `sub_offset_*.j2k` fixtures, decoded exactly (2026-12-03); no 9/7 fixture has an image offset.
 - The forward transforms have no caller in `src/` since the encoder is withdrawn.

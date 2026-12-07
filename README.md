@@ -7,8 +7,8 @@ Pure Rust JPEG 2000 (JP2/J2K) decoder, growing toward a full Part 1 codec.
 `decode` reads standard JPEG 2000 Part 1 codestreams (ITU-T T.800) when the
 codestream is:
 
-- in any number of tiles and tile-parts, with COD and QCD in the main header
-  or in a tile's first tile-part header,
+- in any number of tiles and tile-parts, with COD, QCD and QCC in the main
+  header or in a tile's first tile-part header,
 - reversible (the 5/3 wavelet transform, with or without the reversible
   colour transform), returned exactly, or irreversible (the 9/7 wavelet
   transform with derived or expounded scalar quantization, with or without
@@ -18,7 +18,9 @@ codestream is:
 - in any of the five progression orders, with any precinct sizes, any
   number of quality layers, SOP and EPH markers, and any code-block style
   flag of Part 1,
-- without sub-sampled components or image offsets,
+- with any sub-sampling of components and any image and tile offsets, each
+  component returned at its own size and position on its own sample grid
+  (not upsampled), with the depth and signedness the codestream declares,
 - of at most 30-bit samples, with no code-block needing more than 30
   bit-planes (samples near 30 bits can need more, and are refused),
 
@@ -27,7 +29,20 @@ palette, component mapping or channel definition, is refused with
 `Jp2Error::UnsupportedFeature`, never decoded into a wrong image. The JP2
 colour specification is neither applied nor reported: samples come back as
 the codestream holds them, so an sYCC file returns Y, Cb and Cr.
-Progression order changes (POC), sub-sampling and offsets are still to come.
+Progression order changes (POC) and per-component coding styles (COC) are
+still to come.
+
+Sizes and counts read from the file are checked where they are read, so a
+malformed or truncated file returns a `Jp2Error`: no truncated or corrupted
+variant of the reference fixtures makes `decode` panic
+(`tests/malformed_input.rs`). What `decode` allocates is bounded: an image
+whose components hold more than
+`j2k::MAX_SAMPLES` = 2^28 (268 435 456) samples in total at full resolution
+is refused with `Jp2Error::UnsupportedFeature` before anything is allocated
+for it, whatever `reduce` is asked for. A 2048×2048 stream made to have the
+most code-blocks per sample peaks at 14.0 bytes per sample
+(`cargo test --release --test allocation_bound -- --nocapture`); at that
+rate a decode at the cap would take 2^28 × 14 bytes, 3.8 GB.
 
 `decode_with_reduce` discards the finest resolution levels and returns the
 lower-resolution image, equal to OpenJPEG's `opj_decompress -r` output on the
@@ -69,7 +84,7 @@ justjp2::decode(data: &[u8]) -> Result<Image>
 // Decode at reduced resolution: each side divided by 2^reduce, rounding up
 justjp2::decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image>
 
-// Decode a specific region
+// Decode a specific region, in the pixel coordinates of the decoded image
 justjp2::decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<Image>
 
 // Encode (returns Jp2Error::UnsupportedFeature for now)

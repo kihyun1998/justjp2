@@ -24,17 +24,35 @@ pub use error::{Jp2Error, Result};
 pub use types::CodecFormat;
 
 /// An image with one or more components.
+///
+/// `x0`, `y0`, `width` and `height` are the image area on the reference grid
+/// (ITU-T T.800 B.2): its top-left corner is the codestream's image offset
+/// (`XOsiz`, `YOsiz`), and it is `Xsiz − XOsiz` wide and `Ysiz − YOsiz` high.
+/// At a reduced resolution each edge is divided by `2^reduce`, rounding up.
 #[derive(Debug, Clone)]
 pub struct Image {
+    pub x0: u32,
+    pub y0: u32,
     pub width: u32,
     pub height: u32,
     pub components: Vec<Component>,
 }
 
-/// A single image component.
+/// A single image component, on its own sample grid.
+///
+/// A component sub-sampled by `dx` × `dy` has a sample at every reference
+/// grid point that is a multiple of (`dx`, `dy`) inside the image area
+/// (ITU-T T.800 B-1): `x0` and `y0` are the grid coordinates of its first
+/// sample, `ceil(XOsiz / dx)` and `ceil(YOsiz / dy)`, and `width` × `height`
+/// the samples it has, row-major in `data`. A sub-sampled component is not
+/// upsampled. At a reduced resolution `x0`, `y0` and the far edges are
+/// divided by `2^reduce`, rounding up. `precision` and `signed` are as the
+/// codestream declares them for this component.
 #[derive(Debug, Clone)]
 pub struct Component {
     pub data: Vec<i32>,
+    pub x0: u32,
+    pub y0: u32,
     pub width: u32,
     pub height: u32,
     pub precision: u32,
@@ -89,42 +107,19 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
         ));
     }
 
-    let format = detect_format(data)?;
-
-    let (components_data, comp_info) = match format {
-        CodecFormat::Jp2 => jp2::jp2_decode_with_reduce(data, reduce)?,
-        CodecFormat::J2k => j2k::j2k_decode_with_reduce(data, reduce)?,
-    };
-
-    // Derive image dimensions from the first component (reference grid)
-    let width = comp_info[0].width;
-    let height = comp_info[0].height;
-
-    let components = components_data
-        .into_iter()
-        .zip(comp_info.iter())
-        .map(|(data, ci)| Component {
-            data,
-            width: ci.width,
-            height: ci.height,
-            precision: ci.precision,
-            signed: ci.signed,
-            dx: ci.dx,
-            dy: ci.dy,
-        })
-        .collect();
-
-    Ok(Image {
-        width,
-        height,
-        components,
-    })
+    match detect_format(data)? {
+        CodecFormat::Jp2 => jp2::jp2_decode_with_reduce(data, reduce),
+        CodecFormat::J2k => j2k::j2k_decode_with_reduce(data, reduce),
+    }
 }
 
 /// Decode only a specific rectangular region of the image.
 ///
-/// The region is specified in pixel coordinates: (x0, y0) is the top-left
-/// corner (inclusive) and (x1, y1) is the bottom-right corner (exclusive).
+/// The region is in the pixel coordinates of the image [`decode`] returns,
+/// (0, 0) being the top-left pixel of its image area: (x0, y0) is the
+/// top-left corner (inclusive) and (x1, y1) the bottom-right corner
+/// (exclusive). Each component keeps the samples whose reference grid points
+/// fall inside the region, as ITU-T T.800 B-1 places them.
 ///
 /// Returns an `Image` containing only the requested region.
 ///
@@ -148,34 +143,31 @@ pub fn decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<
         )));
     }
 
-    let region_w = x1 - x0;
-    let region_h = y1 - y0;
-
+    let on_grid = |origin: u32, edge: u32, d: u32, first: u32| {
+        ((u64::from(origin) + u64::from(edge)).div_ceil(u64::from(d)) - u64::from(first)) as u32
+    };
     let components = full
         .components
         .iter()
         .map(|comp| {
-            // Handle sub-sampled components: adjust region coordinates by dx/dy
-            let cx0 = x0 / comp.dx;
-            let cy0 = y0 / comp.dy;
-            let cx1 = ((x1 + comp.dx - 1) / comp.dx).min(comp.width);
-            let cy1 = ((y1 + comp.dy - 1) / comp.dy).min(comp.height);
-            let cw = cx1 - cx0;
-            let ch = cy1 - cy0;
-
-            let mut region_data = vec![0i32; (cw * ch) as usize];
-            for y in 0..ch {
-                for x in 0..cw {
-                    let src_idx = ((cy0 + y) * comp.width + (cx0 + x)) as usize;
-                    let dst_idx = (y * cw + x) as usize;
-                    region_data[dst_idx] = comp.data[src_idx];
-                }
-            }
+            let cx0 = on_grid(full.x0, x0, comp.dx, comp.x0);
+            let cy0 = on_grid(full.y0, y0, comp.dy, comp.y0);
+            let cx1 = on_grid(full.x0, x1, comp.dx, comp.x0);
+            let cy1 = on_grid(full.y0, y1, comp.dy, comp.y0);
+            let cw = (cx1 - cx0) as usize;
+            let data = (cy0..cy1)
+                .flat_map(|y| {
+                    let start = y as usize * comp.width as usize + cx0 as usize;
+                    comp.data[start..start + cw].iter().copied()
+                })
+                .collect();
 
             Component {
-                data: region_data,
-                width: cw,
-                height: ch,
+                data,
+                x0: comp.x0 + cx0,
+                y0: comp.y0 + cy0,
+                width: cx1 - cx0,
+                height: cy1 - cy0,
                 precision: comp.precision,
                 signed: comp.signed,
                 dx: comp.dx,
@@ -185,8 +177,10 @@ pub fn decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<
         .collect();
 
     Ok(Image {
-        width: region_w,
-        height: region_h,
+        x0: full.x0 + x0,
+        y0: full.y0 + y0,
+        width: x1 - x0,
+        height: y1 - y0,
         components,
     })
 }

@@ -264,6 +264,17 @@ fn segment(data: &[u8], code: u16) -> usize {
     }
 }
 
+fn segment_bytes(data: &[u8], code: u16) -> &[u8] {
+    let at = segment(data, code);
+    &data[at..at + 2 + u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize]
+}
+
+fn with_segment(data: &[u8], code: u16, bytes: &[u8]) -> Vec<u8> {
+    let at = segment(data, code);
+    let old = segment_bytes(data, code).len();
+    [&data[..at], bytes, &data[at + old..]].concat()
+}
+
 fn insert_before(data: &[u8], code: u16, bytes: &[u8]) -> Vec<u8> {
     let at = segment(data, code);
     [&data[..at], bytes, &data[at..]].concat()
@@ -271,6 +282,15 @@ fn insert_before(data: &[u8], code: u16, bytes: &[u8]) -> Vec<u8> {
 
 fn first_sot(data: &[u8]) -> usize {
     data.windows(2).position(|w| w == [0xFF, 0x90]).unwrap()
+}
+
+fn samples(data: &[u8]) -> Vec<Vec<i32>> {
+    j2k::j2k_decode(data)
+        .unwrap()
+        .components
+        .into_iter()
+        .map(|c| c.data)
+        .collect()
 }
 
 fn assert_unsupported(data: &[u8], expected: &str) {
@@ -289,21 +309,22 @@ fn assert_invalid(data: &[u8], expected: &str) {
 
 #[test]
 fn fixture_decodes_before_patching() {
-    let (samples, info) = j2k::j2k_decode(&fixture("gray_lossless.j2k")).unwrap();
+    let image = j2k::j2k_decode(&fixture("gray_lossless.j2k")).unwrap();
+    let comp = &image.components[0];
     assert_eq!(
-        (info[0].width, info[0].height, samples[0].len()),
+        (comp.width, comp.height, comp.data.len()),
         (29, 23, 29 * 23)
     );
 }
 
 #[test]
 fn informational_markers_are_skipped() {
-    let original = j2k::j2k_decode(&fixture("gray_lossless.j2k")).unwrap().0;
+    let original = samples(&fixture("gray_lossless.j2k"));
     for code in [COM, TLM, PLM, CRG] {
         let mut bytes = code.to_be_bytes().to_vec();
         bytes.extend_from_slice(&[0x00, 0x04, 0xAB, 0xCD]);
         let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
-        let decoded = j2k::j2k_decode(&data).unwrap().0;
+        let decoded = samples(&data);
         assert_eq!(decoded, original, "marker 0x{code:04X}");
     }
 }
@@ -312,7 +333,6 @@ fn informational_markers_are_skipped() {
 fn markers_that_change_decoding_are_refused() {
     for (code, named) in [
         (COC, "COC"),
-        (QCC, "QCC"),
         (RGN, "RGN"),
         (POC, "POC"),
         (PPM, "PPM"),
@@ -344,7 +364,7 @@ fn coding_styles_outside_part_1_are_refused() {
 
 fn with_precinct_sizes(data: &[u8], sizes: &[u8]) -> Vec<u8> {
     let cod = segment(data, COD);
-    let len = u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize;
+    let len = segment_bytes(data, COD).len() - 2;
     let mut patched = data[..cod + 2 + len].to_vec();
     patched[cod + 4] |= 0x01;
     patched[cod + 2..cod + 4].copy_from_slice(&((len + sizes.len()) as u16).to_be_bytes());
@@ -358,10 +378,7 @@ fn precincts_of_the_default_size_decode_as_the_default() {
     let data = fixture("gray_lossless.j2k");
     let resolutions = data[segment(&data, COD) + 9] as usize + 1;
     let patched = with_precinct_sizes(&data, &vec![0xFF; resolutions]);
-    assert_eq!(
-        j2k::j2k_decode(&patched).unwrap().0,
-        j2k::j2k_decode(&data).unwrap().0
-    );
+    assert_eq!(samples(&patched), samples(&data));
 }
 
 #[test]
@@ -378,22 +395,96 @@ fn a_precinct_exponent_of_zero_above_resolution_0_is_invalid() {
 }
 
 #[test]
-fn image_geometry_not_read_is_refused() {
-    let mut data = fixture("gray_lossless.j2k");
-    let at = segment(&data, SIZ) + 41;
-    data[at] = 2;
-    assert_unsupported(&data, "sub-sampled component 0");
-
-    let mut data = fixture("gray_lossless.j2k");
-    let siz = segment(&data, SIZ);
-    data[siz + 14..siz + 18].copy_from_slice(&1u32.to_be_bytes());
-    data[siz + 30..siz + 34].copy_from_slice(&1u32.to_be_bytes());
-    assert_unsupported(&data, "image offset");
-
+fn a_precision_not_decoded_is_refused() {
     let mut data = fixture("gray_lossless.j2k");
     let at = segment(&data, SIZ) + 40;
     data[at] = 30;
     assert_unsupported(&data, "precision 31");
+}
+
+fn with_siz_field(data: &[u8], offset: usize, value: u32) -> Vec<u8> {
+    let mut data = data.to_vec();
+    let at = segment(&data, SIZ) + offset;
+    data[at..at + 4].copy_from_slice(&value.to_be_bytes());
+    data
+}
+
+#[test]
+fn a_first_tile_that_ends_before_the_image_offset_is_invalid() {
+    let data = with_siz_field(&fixture("gray_lossless.j2k"), 6, 100);
+    let data = with_siz_field(&data, 14, 40);
+    assert_invalid(&data, "the first tile ends before the image offset");
+    let data = with_siz_field(&data, 30, 12);
+    match j2k::j2k_decode(&data) {
+        Err(Jp2Error::InvalidData(msg)) if !msg.contains("first tile") => {}
+        other => panic!("a tile 0 reaching the image area passes B-4, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_image_of_more_samples_than_the_cap_is_refused() {
+    let data = fixture("gray_lossless.j2k");
+    let mut data = with_siz_field(&data, 6, 60_000);
+    for offset in [10, 22, 26] {
+        data = with_siz_field(&data, offset, 60_000);
+    }
+    assert_unsupported(&data, &format!("at most {} are decoded", j2k::MAX_SAMPLES));
+    let data = with_siz_field(&data, 10, 10);
+    assert!(!matches!(
+        j2k::j2k_decode(&data),
+        Err(Jp2Error::UnsupportedFeature(_))
+    ));
+}
+
+#[test]
+fn more_components_than_t800_allows_are_invalid() {
+    let data = fixture("gray_lossless.j2k");
+    let mut header = j2k::j2k_read_header(&data).unwrap().siz;
+    header.num_comps = 16_385;
+    header.comps = vec![header.comps[0].clone(); 16_385];
+    assert_invalid(&with_siz(&data, &header), "SIZ: 16385 components");
+}
+
+fn with_siz(data: &[u8], siz: &SizMarker) -> Vec<u8> {
+    let mut writer = VecWriter::new();
+    write_siz(&mut writer, siz);
+    with_segment(data, SIZ, writer.as_slice())
+}
+
+#[test]
+fn a_sample_count_past_the_range_of_u64_is_refused() {
+    let data = fixture("gray_lossless.j2k");
+    let mut header = j2k::j2k_read_header(&data).unwrap().siz;
+    let side = 1 << 31;
+    (header.width, header.height) = (side, side);
+    (header.tile_width, header.tile_height) = (side, side);
+    header.num_comps = 4;
+    header.comps = vec![header.comps[0].clone(); 4];
+    let patched = with_siz(&data, &header);
+    let decoded = std::panic::catch_unwind(|| j2k::j2k_decode(&patched));
+    assert!(
+        matches!(decoded, Ok(Err(Jp2Error::UnsupportedFeature(ref m))) if m.contains("at most")),
+        "{decoded:?}"
+    );
+}
+
+#[test]
+fn the_colour_transform_over_unlike_components_is_invalid() {
+    let data = fixture("rgb_lossless.j2k");
+    let siz = segment(&data, SIZ);
+    let mut sub_sampled = data.clone();
+    sub_sampled[siz + 44] = 2;
+    let mut deeper = data.clone();
+    deeper[siz + 46] += 1;
+    for patched in [sub_sampled, deeper] {
+        assert_invalid(
+            &patched,
+            "the colour transform over components of differing",
+        );
+    }
+    let mut signed = data;
+    signed[siz + 46] |= 0x80;
+    assert!(j2k::j2k_decode(&signed).is_ok());
 }
 
 #[test]
@@ -460,9 +551,9 @@ fn derived_quantization_decodes_as_its_expounded_equivalent() {
     ]
     .concat();
 
-    let from_original = j2k::j2k_decode(&original).unwrap().0;
-    let from_expounded = j2k::j2k_decode(&expounded).unwrap().0;
-    let from_derived = j2k::j2k_decode(&derived).unwrap().0;
+    let from_original = samples(&original);
+    let from_expounded = samples(&expounded);
+    let from_derived = samples(&derived);
     assert_ne!(from_expounded, from_original);
     assert_eq!(from_derived, from_expounded);
 }
@@ -557,25 +648,38 @@ fn in_tile_part_header(data: &[u8], tile_part: usize, bytes: &[u8]) -> Vec<u8> {
 #[test]
 fn a_tile_part_cod_or_qcd_equal_to_the_main_one_changes_nothing() {
     let data = fixture("gray_lossless.j2k");
-    let cod = segment(&data, COD);
-    let cod_len = 2 + u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize;
-    let qcd = segment(&data, QCD);
-    let qcd_len = 2 + u16::from_be_bytes([data[qcd + 2], data[qcd + 3]]) as usize;
-    let markers = [&data[cod..cod + cod_len], &data[qcd..qcd + qcd_len]].concat();
+    let markers = [segment_bytes(&data, COD), segment_bytes(&data, QCD)].concat();
     assert_eq!(
-        j2k::j2k_decode(&in_tile_part_header(&data, 0, &markers))
-            .unwrap()
-            .0,
-        j2k::j2k_decode(&data).unwrap().0
+        samples(&in_tile_part_header(&data, 0, &markers)),
+        samples(&data)
+    );
+}
+
+#[test]
+fn the_main_and_the_tile_part_cod_are_each_checked() {
+    let data = fixture("gray_lossless.j2k");
+    let overridden = in_tile_part_header(&data, 0, segment_bytes(&data, COD));
+    assert_eq!(samples(&overridden), samples(&data));
+    let at = segment(&data, COD);
+    let mut bad_order = overridden.clone();
+    bad_order[at + 5] = 9;
+    assert_invalid(&bad_order, "COD: progression order 9");
+    let mut high_throughput = overridden;
+    high_throughput[at + 12] |= 0x40;
+    assert_unsupported(&high_throughput, "code-block style 0x40");
+
+    let mut tile_cod = segment_bytes(&data, COD).to_vec();
+    tile_cod[12] |= 0x40;
+    assert_unsupported(
+        &in_tile_part_header(&data, 0, &tile_cod),
+        "code-block style 0x40",
     );
 }
 
 #[test]
 fn tile_part_headers_follow_figures_a4_and_a5() {
     let data = fixture("tile_parts.j2k");
-    let cod = segment(&data, COD);
-    let cod_marker =
-        data[cod..cod + 2 + u16::from_be_bytes([data[cod + 2], data[cod + 3]]) as usize].to_vec();
+    let cod_marker = segment_bytes(&data, COD).to_vec();
     assert_invalid(
         &in_tile_part_header(&data, 1, &cod_marker),
         "marker 0xFF52 in a tile-part header other than the first",
@@ -584,9 +688,12 @@ fn tile_part_headers_follow_figures_a4_and_a5() {
         &in_tile_part_header(&data, 0, &[cod_marker.clone(), cod_marker].concat()),
         "a second marker 0xFF52",
     );
+    assert_invalid(
+        &in_tile_part_header(&data, 1, &as_qcc(segment_bytes(&data, QCD), 0)),
+        "marker 0xFF5D in a tile-part header other than the first",
+    );
     for (code, named) in [
         (COC, "0xFF53"),
-        (QCC, "0xFF5D"),
         (RGN, "0xFF5E"),
         (POC, "0xFF5F"),
         (PPT, "0xFF61"),
@@ -600,8 +707,9 @@ fn tile_part_headers_follow_figures_a4_and_a5() {
 #[test]
 fn reduce_beyond_the_decomposition_levels_is_invalid() {
     let data = fixture("gray_lossless.j2k");
-    let (_, info) = j2k::j2k_decode_with_reduce(&data, 2).unwrap();
-    assert_eq!((info[0].width, info[0].height), (8, 6));
+    let image = j2k::j2k_decode_with_reduce(&data, 2).unwrap();
+    let comp = &image.components[0];
+    assert_eq!((comp.width, comp.height), (8, 6));
     match j2k::j2k_decode_with_reduce(&data, 3) {
         Err(Jp2Error::InvalidData(msg)) if msg.contains("reduce 3") => {}
         other => panic!("expected InvalidData, got {other:?}"),
@@ -660,4 +768,106 @@ fn psot_past_the_data_is_invalid() {
     let len = data.len() as u32;
     data[sot + 6..sot + 10].copy_from_slice(&len.to_be_bytes());
     assert_invalid(&data, "tile-part length");
+}
+
+fn as_qcc(qcd: &[u8], comp: u8) -> Vec<u8> {
+    let len = u16::from_be_bytes([qcd[2], qcd[3]]) + 1;
+    [
+        &QCC.to_be_bytes()[..],
+        &len.to_be_bytes(),
+        &[comp],
+        &qcd[4..],
+    ]
+    .concat()
+}
+
+const NO_EXPONENTS: [u8; 5] = [0xFF, 0x5C, 0x00, 0x03, 0x40];
+const NO_EXPONENTS_ERROR: &str = "QCD: 0 exponents for 7 sub-bands";
+
+#[test]
+fn qcc_reads_a_component_index_of_two_bytes_from_257_components() {
+    let bytes = [0x00, 0x06, 0x01, 0x2C, 0x40, 0x48];
+    let mut reader = SliceReader::new(&bytes);
+    let (comp, qcc) = read_qcc(&mut reader, 300).unwrap();
+    assert_eq!(
+        (comp, qcc.quant_style, qcc.stepsizes),
+        (300, 0x40, vec![0x48])
+    );
+    let bytes = [0x00, 0x05, 0x02, 0x40, 0x48];
+    let mut reader = SliceReader::new(&bytes);
+    let (comp, qcc) = read_qcc(&mut reader, 256).unwrap();
+    assert_eq!((comp, qcc.stepsizes), (2, vec![0x48]));
+}
+
+#[test]
+fn a_main_qcc_overrides_the_main_qcd() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, QCD);
+    let broken = with_segment(&data, QCD, &NO_EXPONENTS);
+    assert_invalid(&broken, NO_EXPONENTS_ERROR);
+    assert_eq!(
+        samples(&insert_before(&broken, QCD, &as_qcc(&good, 0))),
+        samples(&data)
+    );
+}
+
+#[test]
+fn a_tile_part_qcd_overrides_a_main_qcc() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, QCD);
+    let broken = insert_before(&data, QCD, &as_qcc(&NO_EXPONENTS, 0));
+    assert_invalid(&broken, NO_EXPONENTS_ERROR);
+    assert_eq!(
+        samples(&in_tile_part_header(&broken, 0, &good)),
+        samples(&data)
+    );
+}
+
+#[test]
+fn a_tile_part_qcc_overrides_the_tile_part_qcd() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, QCD);
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &NO_EXPONENTS),
+        NO_EXPONENTS_ERROR,
+    );
+    let markers = [&NO_EXPONENTS[..], &as_qcc(&good, 0)].concat();
+    assert_eq!(
+        samples(&in_tile_part_header(&data, 0, &markers)),
+        samples(&data)
+    );
+}
+
+#[test]
+fn a_qcc_outside_the_components_or_repeated_is_invalid() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, QCD);
+    assert_invalid(
+        &insert_before(&data, QCD, &as_qcc(&good, 1)),
+        "QCC for component 1 of 1",
+    );
+    let twice = [as_qcc(&good, 0), as_qcc(&good, 0)].concat();
+    assert_invalid(
+        &insert_before(&data, QCD, &twice),
+        "a second QCC for component 0",
+    );
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &twice),
+        "a second QCC for component 0",
+    );
+}
+
+#[test]
+fn rpcl_and_pcrl_over_a_factor_not_a_power_of_two_are_invalid() {
+    let data = fixture("sub_offset_cprl.j2k");
+    let at = segment(&data, COD) + 5;
+    for order in [2, 3] {
+        let mut patched = data.clone();
+        patched[at] = order;
+        assert_invalid(
+            &patched,
+            &format!("progression order {order} with component 2 sub-sampled by a factor"),
+        );
+    }
+    assert!(j2k::j2k_decode(&data).is_ok());
 }

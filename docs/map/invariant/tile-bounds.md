@@ -18,6 +18,7 @@ A multi-tile image that decodes with tiles displaced, cropped or overlapping, wh
 - Found by reading, 2026-12-02: three textually parallel blocks in `src/j2k.rs`, two in the encoders, which #3 removed with the private tile body.
 - `tests/phase11_compat.rs — compat_multi_tile` computes the tile count a fourth time, inside the test.
 - With #5, 2026-12-02: the grid and the rectangle were folded into `tile_grid` and `tile_rect`, which the placement of decoded tiles also uses; `multi_tile.j2k`, `tile_parts.j2k`, `tile_odd.j2k` (odd origins) and the 13×11-tile fixtures decode equal to OpenJPEG, and dropping the vertical placement turns them red.
+- With #6, 2026-12-03: image and tile offsets and sub-sampling are decoded; `offset_gray.j2k` and the `sub_offset_*.j2k` fixtures put tile and component origins off every multiple, and placing every component at component 0's origin turns them red. The SIZ checks that keep tile 0's rectangle from ending before it starts are listed in [codestream-framing](../territory/codestream-framing.md).
 
 ## Where it will recur
-If a function turns a tile index into a rectangle, or a rectangle into a tile index, it is subject to this. Image offsets and sub-sampling (#6) are the next to exercise it: `component_rect` already divides by `XRsiz` / `YRsiz`, and the placement already subtracts the image's corner, both untested while those are refused.
+If a function turns a tile index into a rectangle, or a rectangle into a tile index, it is subject to this. `decode_region` maps a rectangle of the image onto each component by the same B-1 rounding (`lib.rs — decode_region`), and a region decode that skips tiles would have to name them by this grid.

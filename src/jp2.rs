@@ -6,10 +6,10 @@ use crate::error::{Jp2Error, Result};
 use crate::j2k;
 use crate::jp2_box::*;
 use crate::stream::SliceReader;
-use crate::tcd::TcdComponent;
+use crate::Image;
 
-/// Decode a JP2 file, returning per-component samples and component info.
-pub fn jp2_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
+/// Decode a JP2 file.
+pub fn jp2_decode(data: &[u8]) -> Result<Image> {
     jp2_decode_with_reduce(data, 0)
 }
 
@@ -18,10 +18,7 @@ pub fn jp2_decode(data: &[u8]) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
 ///
 /// # Errors
 /// `InvalidData` when `reduce` exceeds the decomposition levels of a tile.
-pub fn jp2_decode_with_reduce(
-    data: &[u8],
-    reduce: u32,
-) -> Result<(Vec<Vec<i32>>, Vec<TcdComponent>)> {
+pub fn jp2_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     j2k::j2k_decode_with_reduce(jp2_codestream(data)?, reduce)
 }
 
@@ -54,7 +51,7 @@ pub fn jp2_codestream(data: &[u8]) -> Result<&[u8]> {
             JP2_FTYP, ftyp_header.box_type
         )));
     }
-    let ftyp_content_len = ftyp_header.length as usize - ftyp_header.header_size as usize;
+    let ftyp_content_len = box_content_len(&ftyp_header, reader.remaining())?;
     // Skip FTYP content
     reader.skip(ftyp_content_len)?;
 
@@ -66,11 +63,7 @@ pub fn jp2_codestream(data: &[u8]) -> Result<&[u8]> {
     while reader.remaining() >= 8 {
         let header = read_box_header(&mut reader)?;
 
-        let content_len = if header.length == 0 {
-            reader.remaining()
-        } else {
-            header.length as usize - header.header_size as usize
-        };
+        let content_len = box_content_len(&header, reader.remaining())?;
 
         match header.box_type {
             JP2_JP2H => {
@@ -79,7 +72,7 @@ pub fn jp2_codestream(data: &[u8]) -> Result<&[u8]> {
                 while reader.tell() < jp2h_end && reader.remaining() >= 8 {
                     let sub_header = read_box_header(&mut reader)?;
                     let sub_content_len =
-                        sub_header.length as usize - sub_header.header_size as usize;
+                        box_content_len(&sub_header, jp2h_end.saturating_sub(reader.tell()))?;
 
                     match sub_header.box_type {
                         JP2_IHDR => {
@@ -120,4 +113,21 @@ pub fn jp2_codestream(data: &[u8]) -> Result<&[u8]> {
 
     j2k_codestream
         .ok_or_else(|| Jp2Error::InvalidData("no JP2C (codestream) box found".to_string()))
+}
+
+fn box_content_len(header: &BoxHeader, available: usize) -> Result<usize> {
+    if header.length == 0 {
+        return Ok(available);
+    }
+    header
+        .length
+        .checked_sub(u64::from(header.header_size))
+        .and_then(|len| usize::try_from(len).ok())
+        .filter(|&len| len <= available)
+        .ok_or_else(|| {
+            Jp2Error::InvalidData(format!(
+                "box length {} does not fit its {}-byte header and the {available} bytes after it",
+                header.length, header.header_size
+            ))
+        })
 }

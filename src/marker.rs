@@ -245,11 +245,32 @@ pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
     if length < 3 {
         return Err(Jp2Error::InvalidData("QCD marker too short".to_string()));
     }
+    read_quantization(reader, length - 2)
+}
 
+/// Read a QCC marker segment (after the marker code has been consumed): the
+/// index of the component it applies to, `Cqcc`, one byte when the image has
+/// fewer than 257 components and two otherwise, and the quantization it gives
+/// that component, laid out as in QCD (T.800 A.6.5).
+pub fn read_qcc(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, QcdMarker)> {
+    let length = reader.read_u16_be()? as usize;
+    let index_len = if num_comps < 257 { 1 } else { 2 };
+    if length < 3 + index_len {
+        return Err(Jp2Error::InvalidData("QCC marker too short".to_string()));
+    }
+    let comp = if index_len == 1 {
+        u16::from(reader.read_u8()?)
+    } else {
+        reader.read_u16_be()?
+    };
+    Ok((comp, read_quantization(reader, length - 2 - index_len)?))
+}
+
+fn read_quantization(reader: &mut SliceReader, len: usize) -> Result<QcdMarker> {
     let quant_style = reader.read_u8()?; // Sqcd
 
     let style_bits = quant_style & 0x1F;
-    let remaining = length - 3; // subtract Lqcd (2) + Sqcd (1)
+    let remaining = len - 1;
 
     let stepsizes = if style_bits == 0 {
         // No quantization: each step size is 1 byte (exponent only)

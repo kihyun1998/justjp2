@@ -11,6 +11,7 @@ Decoder side checked against T.800 (11/2015 edition) E.1 and the fixtures, 2026-
 - `StepSize` is a 5-bit exponent and an 11-bit mantissa packed into 16 bits, the QCD form. `StepSize::delta(rb)` is Δb = 2^(Rb − εb)·(1 + μb/2^11) (E-3), and `nominal_range(precision, orient)` is Rb = RI + log2(gain_b), the gain being 0 for LL, 1 for HL and LH, 2 for HH (E-4, Table E.1).
 - `derive_step_sizes(ll, NL)` gives every sub-band's step under derived quantization (QCD style 1), in QCD order: εb = εo − NL + nb, μb = μo (E-5). It returns `None` when an exponent would fall below 0; `j2k` turns that into `InvalidData`. OpenJPEG clamps such an exponent to 0 instead (`j2k.c`); T.800 gives a negative exponent no meaning.
 - `dequantize_band(doubled, Δb, out)` writes `doubled · Δb/2`, where `doubled` is what `T1::decode_cblk_doubled` leaves: 2|q| + 2^(Mb − Nb) with q's sign, or 0. That is E-6 with r = 1/2, for coefficients fully decoded or not, which is what OpenJPEG does (`t1.c`: the decoded value times `0.5f * band->stepsize`) and what T.803 A.1.7 suggests for conformance testing.
+- Each component has its own steps and guard bits, from its QCC or QCD as A.6.5's precedence picks (see [codestream-framing](codestream-framing.md)); QCC is read since #6 (maintainer, 2026-12-03).
 - The tile decoder (see [tile-pipeline](tile-pipeline.md)) is the only caller in `src/`: per sub-band it takes Δb from the band's `StepSize` and the component's precision, and dequantizes the band's rows of the code-block buffer into the buffer the inverse 9/7 reads.
 - OpenJPEG's decoder computes Δb without the sub-band gain for the 9/7 transform and scales the high-pass output of each 1D inverse by `two_invK = 1.625732422f` instead of 1/K (`tcd.c`; `dwt.c — opj_v8dwt_decode`, `BUG_WEIRD_TWO_INVK`, which calls the value "historic"). Were that 2/K, it would be the gain's factor of 2 for HL and LH and 4 for HH and the two reconstructions would agree; it is not: 2/K = 1.6257861, a relative difference of 3.3e-5 per high-pass pass. This crate follows T.800: gain in Rb, 1/K in the transform, so its output differs from OpenJPEG's by that constant's effect (measured in [reference-comparison](reference-comparison.md)).
 - Encoder side, not called by anything in `src/`: `quantize_band` divides by `(1 + μ/2048)·2^(ε − G)` and floors the magnitude, which is not the E-3 step; `no_quantize` shifts every coefficient right by the guard-bit count; `calc_stepsizes` returns one step per band, coarsest first.
@@ -32,13 +33,12 @@ Decoder side checked against T.800 (11/2015 edition) E.1 and the fixtures, 2026-
 
 ## Blast radius
 - [tile-pipeline](tile-pipeline.md) — it calls `delta`, `nominal_range` and `dequantize_band` between the block decoder and the inverse 9/7; the reversible path uses QCD only for Mb.
-- [codestream-framing](codestream-framing.md) — QCD is read there and turned into one `StepSize` per sub-band, derived ones through `derive_step_sizes`.
+- [codestream-framing](codestream-framing.md) — QCD and QCC are read there and turned, per component, into one `StepSize` per sub-band, derived ones through `derive_step_sizes`.
 - [block-coding](block-coding.md) — a block's bit-plane count is Mb − P, Mb = G + εb − 1 (E-2); the irreversible path dequantizes the doubled value it returns.
 - [wavelet-transform](wavelet-transform.md) — Δb includes the sub-band gain because the inverse 9/7 scales by K and 1/K as F-7 does; a transform normalised another way needs another Rb. The norm tables are properties of those exact filters.
 - [colour-transform](colour-transform.md) — the MCT norm tables assume its matrices.
 
 ## Known holes / open
-- QCC is refused (see [codestream-framing](codestream-framing.md)), so every component uses QCD's steps. #4 does not cover it (maintainer, 2026-12-02), and no issue tracks it.
 - `quantize_band`'s step is not E-3's; nothing calls it, and a conforming encoder would need E-3 and E-9.
 - `no_quantize` discards low bits, which would make the reversible path lossy if it were ever called as written; the reversible decoder does not call it. What it was meant to do is not recorded.
 - Derived quantization is not produced by `calc_stepsizes`, which always gives explicit steps.

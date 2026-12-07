@@ -67,6 +67,8 @@ fn image_from_pnm(pnm: &Pnm) -> Image {
                 .step_by(pnm.channels)
                 .map(|&s| i32::from(s))
                 .collect(),
+            x0: 0,
+            y0: 0,
             width: pnm.width,
             height: pnm.height,
             precision: 8,
@@ -76,6 +78,8 @@ fn image_from_pnm(pnm: &Pnm) -> Image {
         })
         .collect();
     Image {
+        x0: 0,
+        y0: 0,
         width: pnm.width,
         height: pnm.height,
         components,
@@ -99,36 +103,52 @@ fn assert_matches(label: &str, image: &Image, reference: &Pnm, bound: i32, diffe
             reference.width as usize * reference.height as usize,
             "{label}: component {c} sample count"
         );
-        let mut outside = 0;
-        let mut differing = 0;
-        let mut worst = (0, 0, 0, 0);
-        for (i, &got) in comp.data.iter().enumerate() {
-            let expected = i32::from(reference.samples[i * reference.channels + c]);
-            let diff = (got - expected).abs();
-            if diff > bound {
-                outside += 1;
-            }
-            if diff > 0 {
-                differing += 1;
-            }
-            if diff > worst.0 {
-                worst = (diff, i, got, expected);
-            }
-        }
-        let (diff, i, got, expected) = worst;
-        let (x, y) = (i % reference.width as usize, i / reference.width as usize);
-        assert!(
-            outside == 0,
-            "{label}: component {c} has {outside} samples off by more than {bound}; \
-             the largest is {diff} at ({x}, {y}): decoded {got}, reference {expected}"
-        );
-        assert!(
-            differing as f64 <= differing_share * comp.data.len() as f64,
-            "{label}: component {c} has {differing} of {} samples differing, \
-             more than a share of {differing_share}",
-            comp.data.len()
-        );
+        let width = reference.width as usize;
+        let expected = |x: usize, y: usize| {
+            i32::from(reference.samples[(y * width + x) * reference.channels + c])
+        };
+        assert_samples(label, c, comp, expected, bound, differing_share);
     }
+}
+
+fn assert_samples(
+    label: &str,
+    c: usize,
+    comp: &Component,
+    expected: impl Fn(usize, usize) -> i32,
+    bound: i32,
+    differing_share: f64,
+) {
+    let width = comp.width as usize;
+    let mut outside = 0;
+    let mut differing = 0;
+    let mut worst = (0, 0, 0, 0, 0);
+    for (i, &got) in comp.data.iter().enumerate() {
+        let (x, y) = (i % width, i / width);
+        let want = expected(x, y);
+        let diff = (got - want).abs();
+        if diff > bound {
+            outside += 1;
+        }
+        if diff > 0 {
+            differing += 1;
+        }
+        if diff > worst.0 {
+            worst = (diff, x, y, got, want);
+        }
+    }
+    let (diff, x, y, got, want) = worst;
+    assert!(
+        outside == 0,
+        "{label}: component {c} has {outside} samples off by more than {bound}; \
+         the largest is {diff} at ({x}, {y}): decoded {got}, reference {want}"
+    );
+    assert!(
+        differing as f64 <= differing_share * comp.data.len() as f64,
+        "{label}: component {c} has {differing} of {} samples differing, \
+         more than a share of {differing_share}",
+        comp.data.len()
+    );
 }
 
 fn assert_decodes_to(name: &str, reduce: u32, reference: &str, bound: i32, differing_share: f64) {
@@ -336,14 +356,13 @@ fn jp2_module_decodes_equal_the_reference() {
             "gray_lossless_r1.pgm",
         ),
     ] {
-        let (samples, info) = decoded.unwrap();
-        let reference = read_pnm(reference);
-        assert_eq!(
-            (info.len(), info[0].width, info[0].height),
-            (1, reference.width, reference.height)
+        assert_matches(
+            reference,
+            &decoded.unwrap(),
+            &read_pnm(reference),
+            EXACT,
+            0.0,
         );
-        let expected: Vec<i32> = reference.samples.iter().map(|&s| i32::from(s)).collect();
-        assert_eq!(samples[0], expected);
     }
 }
 
@@ -361,4 +380,221 @@ fn irreversible_reduced_resolution_is_within_the_bound() {
             IRREVERSIBLE_DIFFERING_SHARE,
         );
     }
+}
+
+struct Pgx {
+    width: u32,
+    height: u32,
+    precision: u32,
+    signed: bool,
+    samples: Vec<i32>,
+}
+
+fn read_pgx(name: &str) -> Pgx {
+    let data = fixture(name);
+    let end = data.iter().position(|&b| b == b'\n').unwrap();
+    let header = std::str::from_utf8(&data[..end]).unwrap();
+    let fields: Vec<&str> = header.split_whitespace().collect();
+    assert_eq!(
+        &fields[..2],
+        ["PG", "ML"],
+        "{name}: only big-endian PGX is read"
+    );
+    let signed = fields[2] == "-";
+    let precision: u32 = fields[3].parse().unwrap();
+    let width: u32 = fields[4].parse().unwrap();
+    let height: u32 = fields[5].parse().unwrap();
+    let bytes = match precision {
+        1..=8 => 1,
+        9..=16 => 2,
+        _ => 4,
+    };
+    let body = &data[end + 1..];
+    assert_eq!(
+        body.len(),
+        width as usize * height as usize * bytes,
+        "{name}: sample count does not match its header"
+    );
+    let samples = body
+        .chunks(bytes)
+        .map(|chunk| {
+            let raw = chunk.iter().fold(0u32, |v, &b| (v << 8) | u32::from(b));
+            let unused = 32 - 8 * bytes as u32;
+            if signed {
+                ((raw << unused) as i32) >> unused
+            } else {
+                raw as i32
+            }
+        })
+        .collect();
+    Pgx {
+        width,
+        height,
+        precision,
+        signed,
+        samples,
+    }
+}
+
+type Placement = (u32, u32, u32, u32, u32, u32);
+
+fn assert_matches_pgx(
+    name: &str,
+    reduce: u32,
+    area: (u32, u32, u32, u32),
+    placements: &[Placement],
+    bound: i32,
+    differing_share: f64,
+) {
+    let image = justjp2::decode_with_reduce(&fixture(&format!("{name}.j2k")), reduce)
+        .unwrap_or_else(|e| panic!("{name} at reduce {reduce}: decode failed: {e:?}"));
+    let label = format!("{name} at reduce {reduce}");
+    assert_eq!(
+        (image.x0, image.y0, image.width, image.height),
+        area,
+        "{label}: image area"
+    );
+    assert_eq!(
+        image.components.len(),
+        placements.len(),
+        "{label}: components"
+    );
+    for (c, (comp, &placement)) in image.components.iter().zip(placements).enumerate() {
+        let file = if reduce == 0 {
+            format!("{name}_{c}.pgx")
+        } else {
+            format!("{name}_r{reduce}_{c}.pgx")
+        };
+        let reference = read_pgx(&file);
+        assert_eq!(
+            (comp.x0, comp.y0, comp.width, comp.height, comp.dx, comp.dy),
+            placement,
+            "{label}: component {c} placement"
+        );
+        assert_eq!(
+            (comp.precision, comp.signed),
+            (reference.precision, reference.signed),
+            "{label}: component {c} precision and signedness"
+        );
+        assert_eq!(
+            comp.data.len(),
+            comp.width as usize * comp.height as usize,
+            "{label}: component {c} sample count"
+        );
+        let surplus = (reference.width - comp.width, reference.height - comp.height);
+        assert!(
+            surplus == (0, 0) || (reduce > 0 && surplus.0 <= 1 && surplus.1 <= 1),
+            "{label}: component {c} is {}x{}, the reference {}x{}",
+            comp.width,
+            comp.height,
+            reference.width,
+            reference.height
+        );
+        let width = reference.width as usize;
+        for (i, &sample) in reference.samples.iter().enumerate() {
+            let (x, y) = ((i % width) as u32, (i / width) as u32);
+            if x >= comp.width || y >= comp.height {
+                assert_eq!(sample, 0, "{label}: component {c} surplus at ({x}, {y})");
+            }
+        }
+        let expected = |x: usize, y: usize| reference.samples[y * width + x];
+        assert_samples(&label, c, comp, expected, bound, differing_share);
+    }
+}
+
+const SUB_420: [Placement; 3] = [
+    (0, 0, 29, 23, 1, 1),
+    (0, 0, 15, 12, 2, 2),
+    (0, 0, 15, 12, 2, 2),
+];
+const SUB_OFFSET: [Placement; 2] = [(5, 3, 61, 45, 1, 1), (3, 2, 30, 22, 2, 2)];
+
+#[test]
+fn sub_sampled_components() {
+    assert_matches_pgx("sub_420", 0, (0, 0, 29, 23), &SUB_420, EXACT, 0.0);
+}
+
+#[test]
+fn irreversible_sub_sampled_components() {
+    assert_matches_pgx(
+        "sub_420_lossy",
+        0,
+        (0, 0, 29, 23),
+        &SUB_420,
+        IRREVERSIBLE_BOUND,
+        IRREVERSIBLE_DIFFERING_SHARE,
+    );
+}
+
+#[test]
+fn sub_sampled_components_with_offsets_in_every_position_order() {
+    for (name, third) in [
+        ("sub_offset_rpcl", (2, 2, 15, 22, 4, 2)),
+        ("sub_offset_pcrl", (2, 2, 15, 22, 4, 2)),
+        ("sub_offset_cprl", (2, 2, 20, 22, 3, 2)),
+    ] {
+        let placements = [SUB_OFFSET[0], SUB_OFFSET[1], third];
+        assert_matches_pgx(name, 0, (5, 3, 61, 45), &placements, EXACT, 0.0);
+    }
+}
+
+#[test]
+fn image_and_tile_offsets() {
+    assert_matches_pgx(
+        "offset_gray",
+        0,
+        (7, 5, 61, 45),
+        &[(7, 5, 61, 45, 1, 1)],
+        EXACT,
+        0.0,
+    );
+}
+
+#[test]
+fn components_of_differing_depth_and_signedness() {
+    assert_matches_pgx(
+        "depths",
+        0,
+        (0, 0, 29, 23),
+        &[
+            (0, 0, 29, 23, 1, 1),
+            (0, 0, 29, 23, 1, 1),
+            (0, 0, 15, 23, 2, 1),
+            (0, 0, 29, 12, 1, 2),
+        ],
+        EXACT,
+        0.0,
+    );
+}
+
+#[test]
+fn reduced_sub_sampled_and_offset_components() {
+    assert_matches_pgx(
+        "sub_420",
+        1,
+        (0, 0, 15, 12),
+        &[(0, 0, 15, 12, 1, 1), (0, 0, 8, 6, 2, 2), (0, 0, 8, 6, 2, 2)],
+        EXACT,
+        0.0,
+    );
+    assert_matches_pgx(
+        "sub_offset_rpcl",
+        1,
+        (3, 2, 30, 22),
+        &[
+            (3, 2, 30, 22, 1, 1),
+            (2, 1, 15, 11, 2, 2),
+            (1, 1, 8, 11, 4, 2),
+        ],
+        EXACT,
+        0.0,
+    );
+    assert_matches_pgx(
+        "offset_gray",
+        1,
+        (4, 3, 30, 22),
+        &[(4, 3, 30, 22, 1, 1)],
+        EXACT,
+        0.0,
+    );
 }

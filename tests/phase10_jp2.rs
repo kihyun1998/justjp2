@@ -305,3 +305,27 @@ fn other_header_sub_boxes_are_skipped() {
     let image = justjp2::decode(&with_jp2h_sub_box(&res)).unwrap();
     assert_eq!((image.width, image.height), (29, 23));
 }
+
+#[test]
+fn box_lengths_shorter_than_the_header_or_past_the_container_are_invalid() {
+    let data = common::fixture("gray_lossless.jp2");
+    let mut cases = Vec::new();
+    for at in [12, 32] {
+        for len in [2u32, 7] {
+            let mut short = data.clone();
+            short[at..at + 4].copy_from_slice(&len.to_be_bytes());
+            cases.push(short);
+        }
+    }
+    let mut long_sub_box = sub_box(b"xml ", &[0; 4]);
+    long_sub_box[..4].copy_from_slice(&64u32.to_be_bytes());
+    cases.push(with_jp2h_sub_box(&long_sub_box));
+    for case in cases {
+        match justjp2::decode(&case) {
+            Err(justjp2::Jp2Error::InvalidData(msg)) => {
+                assert!(msg.contains("box length"), "{msg:?}")
+            }
+            other => panic!("expected InvalidData naming the box length, got {other:?}"),
+        }
+    }
+}
