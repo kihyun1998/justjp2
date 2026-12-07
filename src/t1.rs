@@ -531,9 +531,7 @@ impl T1 {
     ) -> Result<()> {
         self.reset_flags();
         self.vsc = cblksty.contains(CblkStyle::VSC);
-        for d in &mut self.data {
-            *d = 0;
-        }
+        self.data.fill(0);
         if num_passes == 0 || numbps == 0 {
             return Ok(());
         }
