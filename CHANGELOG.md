@@ -133,6 +133,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `jp2::jp2_encode`. Files written by 0.1.x no longer decode.
 - `t2::encode_packet` and `t2::decode_packet`, which used a non-standard
   packet header.
+- The `rayon` dependency, unused since the parallel tile encoder was removed.
+- `tests/` from the published package: the tests read fixtures that were
+  never packaged, so they could not run from it.
 
 ## [0.1.1] - 2026-03-20
 

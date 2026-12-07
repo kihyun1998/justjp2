@@ -12,8 +12,7 @@ rust-version = "1.80"
 readme = "README.md"
 keywords = ["jpeg2000", "jp2", "j2k", "image", "codec"]
 categories = ["multimedia::images", "encoding"]
-exclude = ["vendor/", "tests/fixtures/"]
+exclude = ["vendor/", "tests/"]
 
 [dependencies]
 bitflags = "2"
-rayon = "1"

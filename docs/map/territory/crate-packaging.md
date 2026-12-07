@@ -8,7 +8,7 @@ What is published as the `justjp2` crate and what it says about itself: the mani
 
 ## Design model
 Read from the files named under *Code*.
-- `Cargo.toml`: version 0.1.1, edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependencies `bitflags` 2 and `rayon` 1, no features, no build script. `vendor/` and `tests/fixtures/` are excluded from the package.
+- `Cargo.toml`: version 0.1.1, edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests (maintainer, 2026-12-07: they read fixtures that were never packaged); they run in the repository and in CI.
 - Every module is `pub mod` in `lib.rs`, so each internal function and struct is public API under semantic versioning.
 - The changelog follows Keep a Changelog and links compare URLs for `v0.1.0` and `v0.1.1`; the local repository has no tags (`git tag`, 2026-12-02).
 - Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT`, and `LICENSE.md` stating the dual licence.
@@ -28,10 +28,9 @@ Read from the files named under *Code*.
 - [public-api](public-api.md) — the README's Quick Start and API section restate signatures and defaults by hand.
 - [tile-body-format](tile-body-format.md) — the changelog of 0.1.0 ("Full JPEG 2000 Part 1 encode/decode") describes a conforming codec; the published versions are not one. Tracked: #1. Since #3 the README's Status section and the changelog's Unreleased section say what `decode` reads and that `encode` is withdrawn.
 - [ci](ci.md) — `rust-version` is tested there and nowhere else.
-- [reference-comparison](reference-comparison.md) — excluding the fixtures leaves `tests/phase11_compat.rs` and `tests/reference_fixtures.rs` in the package unable to run.
+- [reference-comparison](reference-comparison.md) — the fixture comparisons run only from the repository; the package carries neither them nor the fixtures.
 
 ## Known holes / open
-- `rayon` is an unconditional dependency that nothing in `src/` uses; only `tests/phase12_threads.rs` calls it. Whether to drop it is not decided.
-- justpdf ships a wasm binding that depends on this crate (kihyun1998/justpdf#230, 2026-10-06); whether rayon's pool works on that target was not checked.
+- justpdf ships a wasm binding that depends on this crate (kihyun1998/justpdf#230, 2026-10-06); `rayon` was dropped (maintainer, 2026-12-07), and nothing this crate depends on now starts threads.
 - Making every module private would be a breaking change by the letter; who besides justpdf depends on the internals is unknown.
 - `roadmap.md` marked all twelve phases done and was deleted after `c407601` (`git show c407601:roadmap.md`). It was a plan written before the code and updated by hand; several notes here record where it and the code differ.
