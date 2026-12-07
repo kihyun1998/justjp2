@@ -31,7 +31,6 @@ Read from the files named under *Code*.
 - [reference-comparison](reference-comparison.md) — excluding the fixtures leaves `tests/phase11_compat.rs` and `tests/reference_fixtures.rs` in the package unable to run.
 
 ## Known holes / open
-- The README's License section says "Apache-2.0"; the manifest and `LICENSE.md` say `MIT OR Apache-2.0`.
 - `rayon` is an unconditional dependency that nothing in `src/` uses; only `tests/phase12_threads.rs` calls it. Whether to drop it is not decided.
 - justpdf ships a wasm binding that depends on this crate (kihyun1998/justpdf#230, 2026-10-06); whether rayon's pool works on that target was not checked.
 - Making every module private would be a breaking change by the letter; who besides justpdf depends on the internals is unknown.

@@ -26,7 +26,8 @@ codestream is:
 
 as raw J2K or wrapped in JP2. Any other codestream, and a JP2 file with a
 palette, component mapping or channel definition, is refused with
-`Jp2Error::UnsupportedFeature`, never decoded into a wrong image. The JP2
+`Jp2Error::UnsupportedFeature`, never decoded into a wrong image; a
+codestream that breaks T.800 returns `Jp2Error::InvalidData`. The JP2
 colour specification is neither applied nor reported: samples come back as
 the codestream holds them, so an sYCC file returns Y, Cb and Cr.
 Progression order changes (POC) and per-component coding styles (COC) are
@@ -114,4 +115,6 @@ Built from the ground up following ITU-T T.800 (JPEG 2000 Part 1):
 
 ## License
 
-Apache-2.0
+Licensed under either of the Apache License, Version 2.0 ([LICENSE](LICENSE))
+or the MIT License ([LICENSE-MIT](LICENSE-MIT)), at your option. See
+[LICENSE.md](LICENSE.md).

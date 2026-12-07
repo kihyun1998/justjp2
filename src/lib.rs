@@ -188,9 +188,7 @@ pub fn decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<
 /// Encode an image as JPEG 2000.
 ///
 /// # Errors
-/// Always `Jp2Error::UnsupportedFeature` for now: the earlier encoder wrote a
-/// tile body no other decoder reads, and was withdrawn until it writes
-/// standard packets.
+/// Always `Jp2Error::UnsupportedFeature`: there is no conforming encoder.
 pub fn encode(image: &Image, params: &EncodeParams) -> Result<Vec<u8>> {
     let _ = (image, params);
     Err(Jp2Error::UnsupportedFeature(

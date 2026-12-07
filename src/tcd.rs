@@ -251,7 +251,7 @@ fn build_resolution(
 
     let step_and_bitplanes = |index: usize| -> Result<(StepSize, u32)> {
         let step = *quantization.step_sizes.get(index).ok_or_else(|| {
-            Jp2Error::InvalidData(format!("QCD has no exponent for sub-band {index}"))
+            Jp2Error::InvalidData(format!("QCD has no step size for sub-band {index}"))
         })?;
         let max_bitplanes = (quantization.guard_bits + u32::from(step.exponent))
             .checked_sub(1)
