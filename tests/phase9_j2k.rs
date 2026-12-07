@@ -442,17 +442,23 @@ fn a_first_tile_that_ends_before_the_image_offset_is_invalid() {
 }
 
 #[test]
-fn an_image_of_more_samples_than_the_cap_is_refused() {
+fn an_image_above_the_default_limit_is_refused() {
     let data = fixture("gray_lossless.j2k");
     let mut data = with_siz_field(&data, 6, 60_000);
     for offset in [10, 22, 26] {
         data = with_siz_field(&data, offset, 60_000);
     }
-    assert_unsupported(&data, &format!("at most {} are decoded", j2k::MAX_SAMPLES));
+    match j2k::j2k_decode(&data) {
+        Err(Jp2Error::LimitExceeded { limit, needed }) => {
+            assert_eq!(limit, justjp2::DEFAULT_LIMIT);
+            assert_eq!(needed, 60_000 * 60_000 * 4);
+        }
+        other => panic!("expected LimitExceeded, got {other:?}"),
+    }
     let data = with_siz_field(&data, 10, 10);
     assert!(!matches!(
         j2k::j2k_decode(&data),
-        Err(Jp2Error::UnsupportedFeature(_))
+        Err(Jp2Error::LimitExceeded { .. })
     ));
 }
 
@@ -472,7 +478,7 @@ fn with_siz(data: &[u8], siz: &SizMarker) -> Vec<u8> {
 }
 
 #[test]
-fn a_sample_count_past_the_range_of_u64_is_refused() {
+fn a_byte_count_past_the_range_of_u64_is_refused() {
     let data = fixture("gray_lossless.j2k");
     let mut header = j2k::j2k_read_header(&data).unwrap().siz;
     let side = 1 << 31;
@@ -483,7 +489,13 @@ fn a_sample_count_past_the_range_of_u64_is_refused() {
     let patched = with_siz(&data, &header);
     let decoded = std::panic::catch_unwind(|| j2k::j2k_decode(&patched));
     assert!(
-        matches!(decoded, Ok(Err(Jp2Error::UnsupportedFeature(ref m))) if m.contains("at most")),
+        matches!(
+            decoded,
+            Ok(Err(Jp2Error::LimitExceeded {
+                needed: u64::MAX,
+                ..
+            }))
+        ),
         "{decoded:?}"
     );
 }

@@ -1,43 +1,60 @@
-use std::alloc::{GlobalAlloc, Layout, System};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::Mutex;
+mod common;
 
+use std::alloc::{GlobalAlloc, Layout, System};
+use std::cell::Cell;
+use std::sync::{Mutex, MutexGuard};
+
+use common::{fixture, fixtures_dir};
+use justjp2::budget::Budget;
 use justjp2::marker::*;
 use justjp2::stream::VecWriter;
-use justjp2::Jp2Error;
+use justjp2::{j2k, jp2, Jp2Error, DEFAULT_LIMIT};
 
 struct Counting;
 
-static CURRENT: AtomicUsize = AtomicUsize::new(0);
-static PEAK: AtomicUsize = AtomicUsize::new(0);
+thread_local! {
+    static MEASURED: Cell<Option<Counts>> = const { Cell::new(None) };
+}
 static SERIAL: Mutex<()> = Mutex::new(());
 
-fn grow(size: usize) {
-    let now = CURRENT.fetch_add(size, Ordering::SeqCst) + size;
-    PEAK.fetch_max(now, Ordering::SeqCst);
+#[derive(Clone, Copy, Default)]
+struct Counts {
+    current: isize,
+    peak: isize,
+    total: usize,
+}
+
+fn record(grown: usize, freed: usize) {
+    let _ = MEASURED.try_with(|m| {
+        if let Some(mut c) = m.get() {
+            c.current += grown as isize - freed as isize;
+            c.peak = c.peak.max(c.current);
+            c.total += grown;
+            m.set(Some(c));
+        }
+    });
 }
 
 // SAFETY: every call is passed to the system allocator unchanged; only the
 // byte counts are recorded.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        grow(layout.size());
+        record(layout.size(), 0);
         System.alloc(layout)
     }
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
-        grow(layout.size());
+        record(layout.size(), 0);
         System.alloc_zeroed(layout)
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-        CURRENT.fetch_sub(layout.size(), Ordering::SeqCst);
+        record(0, layout.size());
         System.dealloc(ptr, layout)
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        grow(new_size);
-        CURRENT.fetch_sub(layout.size(), Ordering::SeqCst);
+        record(new_size, layout.size());
         System.realloc(ptr, layout, new_size)
     }
 }
@@ -45,29 +62,64 @@ unsafe impl GlobalAlloc for Counting {
 #[global_allocator]
 static ALLOCATOR: Counting = Counting;
 
+fn serial() -> MutexGuard<'static, ()> {
+    SERIAL.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 fn peak_while(decode: impl FnOnce()) -> usize {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let base = CURRENT.load(Ordering::SeqCst);
-    PEAK.store(base, Ordering::SeqCst);
+    allocated_while(decode).0
+}
+
+fn allocated_while(decode: impl FnOnce()) -> (usize, usize) {
+    let _serial = serial();
+    MEASURED.with(|m| m.set(Some(Counts::default())));
     decode();
-    PEAK.load(Ordering::SeqCst) - base
+    let counts = MEASURED.with(|m| m.take()).unwrap_or_default();
+    (counts.peak as usize, counts.total)
 }
 
 const MB: usize = 1 << 20;
 
-fn codestream(size: u32, cblk_exp: u8, precinct_sizes: Vec<u8>) -> Vec<u8> {
+fn codestream(size: u32, cblk_exp: u8, precinct_sizes: Vec<u8>, reversible: bool) -> Vec<u8> {
+    codestream_with_body(size, cblk_exp, precinct_sizes, reversible, 4)
+}
+
+fn codestream_with_body(
+    size: u32,
+    cblk_exp: u8,
+    precinct_sizes: Vec<u8>,
+    reversible: bool,
+    body_len: usize,
+) -> Vec<u8> {
+    codestream_shaped(
+        (size, size, 0),
+        cblk_exp,
+        precinct_sizes,
+        reversible,
+        body_len,
+    )
+}
+
+fn codestream_shaped(
+    (width, height, num_decomp): (u32, u32, u8),
+    cblk_exp: u8,
+    precinct_sizes: Vec<u8>,
+    reversible: bool,
+    body_len: usize,
+) -> Vec<u8> {
+    let bands = 1 + 3 * usize::from(num_decomp);
     let mut w = VecWriter::new();
     w.write_u16_be(SOC);
     write_siz(
         &mut w,
         &SizMarker {
             profile: 0,
-            width: size,
-            height: size,
+            width,
+            height,
             x_offset: 0,
             y_offset: 0,
-            tile_width: size,
-            tile_height: size,
+            tile_width: width,
+            tile_height: height,
             tile_x_offset: 0,
             tile_y_offset: 0,
             num_comps: 1,
@@ -85,22 +137,29 @@ fn codestream(size: u32, cblk_exp: u8, precinct_sizes: Vec<u8>) -> Vec<u8> {
             prog_order: 0,
             num_layers: 1,
             mct: 0,
-            num_decomp: 0,
+            num_decomp,
             cblk_width_exp: cblk_exp,
             cblk_height_exp: cblk_exp,
             cblk_style: 0,
-            transform: 1,
+            transform: u8::from(reversible),
             precinct_sizes,
         },
     );
     write_qcd(
         &mut w,
-        &QcdMarker {
-            quant_style: 2 << 5,
-            stepsizes: vec![8 << 3],
+        &if reversible {
+            QcdMarker {
+                quant_style: 2 << 5,
+                stepsizes: vec![8 << 3; bands],
+            }
+        } else {
+            QcdMarker {
+                quant_style: 2 << 5 | 2,
+                stepsizes: vec![8 << 11; bands],
+            }
         },
     );
-    let body = [0u8; 4];
+    let body = vec![0u8; body_len];
     write_sot(
         &mut w,
         &SotMarker {
@@ -118,7 +177,7 @@ fn codestream(size: u32, cblk_exp: u8, precinct_sizes: Vec<u8>) -> Vec<u8> {
 
 #[test]
 fn a_precinct_per_sample_is_refused_before_the_precincts_are_allocated() {
-    let data = codestream(2048, 4, vec![0x00]);
+    let data = codestream(2048, 4, vec![0x00], true);
     let mut result = None;
     let peak = peak_while(|| result = Some(justjp2::decode(&data)));
     assert!(
@@ -128,31 +187,385 @@ fn a_precinct_per_sample_is_refused_before_the_precincts_are_allocated() {
     assert!(peak < 32 * MB, "peak {} MB", peak / MB);
 }
 
+fn precinct_counts_past_u64(comps: u16) -> Vec<u8> {
+    let num_decomp = 32u8;
+    let mut w = VecWriter::new();
+    w.write_u16_be(SOC);
+    write_siz(
+        &mut w,
+        &SizMarker {
+            profile: 0,
+            width: u32::MAX,
+            height: u32::MAX,
+            x_offset: 0,
+            y_offset: 0,
+            tile_width: u32::MAX,
+            tile_height: u32::MAX,
+            tile_x_offset: 0,
+            tile_y_offset: 0,
+            num_comps: comps,
+            comps: vec![
+                SizComp {
+                    precision: 7,
+                    dx: 1,
+                    dy: 1,
+                };
+                usize::from(comps)
+            ],
+        },
+    );
+    write_cod(
+        &mut w,
+        &CodMarker {
+            coding_style: 1,
+            prog_order: 0,
+            num_layers: 1,
+            mct: 0,
+            num_decomp,
+            cblk_width_exp: 0,
+            cblk_height_exp: 0,
+            cblk_style: 0,
+            transform: 1,
+            precinct_sizes: vec![0x11; usize::from(num_decomp) + 1],
+        },
+    );
+    write_qcd(
+        &mut w,
+        &QcdMarker {
+            quant_style: 2 << 5,
+            stepsizes: vec![8 << 3; 1 + 3 * usize::from(num_decomp)],
+        },
+    );
+    let body = vec![0u8; 64];
+    write_sot(
+        &mut w,
+        &SotMarker {
+            tile_index: 0,
+            tile_part_len: 14 + body.len() as u32,
+            tile_part_no: 0,
+            num_tile_parts: 1,
+        },
+    );
+    w.write_u16_be(SOD);
+    w.write_bytes(&body);
+    w.write_u16_be(EOC);
+    w.into_vec()
+}
+
 #[test]
-fn a_declared_image_above_the_cap_allocates_nothing_for_it() {
-    let data = codestream(60_000, 4, Vec::new());
+fn a_precinct_count_past_the_range_of_u64_is_refused() {
+    for comps in [4, 16] {
+        let data = precinct_counts_past_u64(comps);
+        let result = justjp2::decode_with_reduce(&data, 32);
+        assert!(
+            matches!(result, Err(Jp2Error::InvalidData(ref m))
+                if m.starts_with(&format!("{} packets", u64::MAX))),
+            "{comps} components: {result:?}"
+        );
+    }
+}
+
+fn image_bytes(size: u32) -> u64 {
+    u64::from(size) * u64::from(size) * 4
+}
+
+fn assert_limit_exceeded(result: Option<justjp2::Result<justjp2::Image>>, limit: u64) -> u64 {
+    match result {
+        Some(Err(Jp2Error::LimitExceeded {
+            limit: reported,
+            needed,
+        })) => {
+            assert_eq!(reported, limit);
+            assert!(needed > limit, "needed {needed} within the limit {limit}");
+            needed
+        }
+        other => panic!("expected LimitExceeded, got {other:?}"),
+    }
+}
+
+#[test]
+fn an_image_above_the_default_limit_is_refused_before_anything_is_allocated_for_it() {
+    let data = codestream(60_000, 4, Vec::new(), true);
     let mut result = None;
     let peak = peak_while(|| result = Some(justjp2::decode(&data)));
-    assert!(
-        matches!(result, Some(Err(Jp2Error::UnsupportedFeature(_)))),
-        "{result:?}"
-    );
+    let needed = assert_limit_exceeded(result, DEFAULT_LIMIT);
+    assert_eq!(needed, image_bytes(60_000));
     assert!(peak < MB, "peak {} bytes", peak);
 }
 
 #[test]
-fn code_blocks_cost_a_bounded_amount_per_sample() {
-    let size = 2048u32;
-    let data = codestream(size, 0, Vec::new());
-    let peak = peak_while(|| {
-        let _ = justjp2::decode(&data);
-    });
-    let per_sample = peak as f64 / f64::from(size * size);
-    eprintln!(
-        "4x4 code-blocks at {size}x{size}: peak {} MB, {per_sample:.1} bytes per sample",
-        peak / MB
+fn an_image_above_the_callers_limit_is_refused_before_it_is_allocated() {
+    let data = codestream(2048, 4, Vec::new(), true);
+    let limit = MB as u64;
+    let mut result = None;
+    let peak = peak_while(|| result = Some(justjp2::decode_with_limit(&data, limit)));
+    let needed = assert_limit_exceeded(result, limit);
+    assert_eq!(needed, image_bytes(2048));
+    assert!(peak < MB / 4, "peak {} bytes", peak);
+}
+
+#[test]
+fn each_allocation_after_the_image_is_checked_against_what_remains() {
+    let data = codestream(2048, 0, Vec::new(), true);
+    let limit = image_bytes(2048) + 64 * 1024;
+    let mut result = None;
+    let peak = peak_while(|| result = Some(justjp2::decode_with_limit(&data, limit)));
+    assert_limit_exceeded(result, limit);
+    assert!(
+        (peak as u64) < limit + MB as u64 / 4,
+        "peak {} bytes under a limit of {limit}",
+        peak
     );
-    assert!(per_sample < 64.0, "{per_sample} bytes per sample");
+}
+
+#[test]
+fn the_bytes_counted_cover_what_the_decode_allocates_and_holds() {
+    for reversible in [true, false] {
+        let data = codestream(2048, 0, Vec::new(), reversible);
+        let mut budget = Budget::new(u64::MAX);
+        let (peak, total) = allocated_while(|| {
+            j2k::j2k_decode_with_budget(&data, 0, &mut budget).unwrap();
+        });
+        eprintln!(
+            "4x4 code-blocks at 2048x2048, reversible {reversible}: {} bytes counted, \
+             {total} allocated, peak {peak}",
+            budget.used(),
+        );
+        assert!(
+            peak as u64 <= budget.used() + UNCOUNTED,
+            "peak {peak} more than {UNCOUNTED} above the {} bytes counted",
+            budget.used()
+        );
+        let per_sample = peak as f64 / f64::from(2048 * 2048);
+        eprintln!("  {per_sample:.1} bytes per sample at peak");
+        assert!(per_sample < 64.0, "{per_sample} bytes per sample");
+        assert!(
+            total as u64 <= budget.used() + UNCOUNTED,
+            "{total} bytes allocated, more than {UNCOUNTED} above the {} counted",
+            budget.used()
+        );
+    }
+}
+
+const UNCOUNTED: u64 = 16 * 1024;
+
+#[test]
+fn the_wavelet_transform_of_a_wide_image_stays_within_the_bytes_counted() {
+    for reversible in [true, false] {
+        let data = codestream_shaped((1 << 22, 1, 1), 4, Vec::new(), reversible, 8192);
+        let used = counted(&data, 0);
+        let (peak, total) = allocated_while(|| {
+            justjp2::decode_with_limit(&data, used).unwrap();
+        });
+        eprintln!(
+            "one level at 4194304x1, reversible {reversible}: {used} bytes counted, {total} allocated, peak {peak}"
+        );
+        assert!(
+            peak as u64 <= used + UNCOUNTED,
+            "peak {peak} more than {UNCOUNTED} above the {used} bytes counted"
+        );
+        assert!(
+            total as u64 <= used + UNCOUNTED,
+            "{total} bytes allocated, more than {UNCOUNTED} above the {used} counted"
+        );
+    }
+}
+
+#[test]
+fn one_sample_code_blocks_count_at_most_a_bounded_amount_per_sample() {
+    let _serial = serial();
+    let size = 256u32;
+    let samples = u64::from(size) * u64::from(size);
+    let data = codestream_with_body(size, 0, vec![0x00], false, samples as usize);
+    let per_sample = counted(&data, 0) as f64 / samples as f64;
+    eprintln!("irreversible, a 1x1 precinct per sample: {per_sample:.2} bytes counted per sample");
+    assert!(per_sample < 384.0, "{per_sample} bytes per sample");
+}
+
+#[test]
+fn the_default_limit_takes_2_to_the_28_samples_at_the_most_counted_per_sample() {
+    let _serial = serial();
+    let size = 2048u32;
+    let samples = u64::from(size) * u64::from(size);
+    let used = counted(&codestream(size, 0, Vec::new(), false), 0);
+    let per_sample = used as f64 / samples as f64;
+    eprintln!("irreversible, 4x4 code-blocks: {per_sample:.2} bytes counted per sample");
+    assert!(
+        used * ((1 << 28) / samples) <= DEFAULT_LIMIT,
+        "{per_sample} bytes per sample"
+    );
+}
+
+fn counted(codestream: &[u8], reduce: u32) -> u64 {
+    let mut budget = Budget::new(u64::MAX);
+    j2k::j2k_decode_with_budget(codestream, reduce, &mut budget).unwrap();
+    budget.used()
+}
+
+#[test]
+fn a_reduced_jp2_decode_counts_its_reduced_buffers_against_the_limit() {
+    let _serial = serial();
+    let data = fixture("gray_lossless.jp2");
+    let codestream = jp2::jp2_codestream(&data).unwrap();
+    let (full, reduced) = (counted(codestream, 0), counted(codestream, 1));
+    assert!(reduced < full, "reduced {reduced}, full {full}");
+
+    let image = justjp2::decode_with_reduce_and_limit(&data, 1, reduced).unwrap();
+    let expected = justjp2::decode_with_reduce(&data, 1).unwrap();
+    assert_eq!(image.components[0].data, expected.components[0].data);
+    let image_bytes = 4 * image.components[0].data.len() as u64;
+    let needed = assert_limit_exceeded(Some(justjp2::decode_with_reduce_and_limit(&data, 1, 1)), 1);
+    assert_eq!(needed, image_bytes);
+    assert_limit_exceeded(
+        Some(justjp2::decode_with_reduce_and_limit(&data, 1, reduced - 1)),
+        reduced - 1,
+    );
+    assert_limit_exceeded(Some(justjp2::decode_with_limit(&data, reduced)), reduced);
+}
+
+const STATED_BYTES_PER_SAMPLE: u64 = 96;
+const ALLOCATED_PER_INPUT_BYTE: u64 = 16;
+
+#[test]
+fn every_fixture_decodes_within_the_stated_limit() {
+    let mut names: Vec<_> = std::fs::read_dir(fixtures_dir())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".j2k") || name.ends_with(".jp2"))
+        .collect();
+    names.sort();
+    assert!(names.len() > 30, "{names:?}");
+    for name in names {
+        let data = fixture(&name);
+        let codestream = if name.ends_with(".jp2") {
+            jp2::jp2_codestream(&data).unwrap()
+        } else {
+            &data
+        };
+        let used = counted(codestream, 0);
+        let image = justjp2::decode(&data).unwrap();
+        let samples: u64 = image.components.iter().map(|c| c.data.len() as u64).sum();
+        eprintln!(
+            "{name}: {used} bytes counted, {:.1} per sample",
+            used as f64 / samples as f64
+        );
+        assert!(
+            used <= STATED_BYTES_PER_SAMPLE * samples,
+            "{name}: {used} bytes for {samples} samples"
+        );
+        let mut within = None;
+        let (peak, total) =
+            allocated_while(|| within = Some(justjp2::decode_with_limit(&data, used).unwrap()));
+        let within = within.unwrap();
+        let input = data.len() as u64;
+        eprintln!("  peak {peak}, {total} allocated, from {input} bytes of input");
+        assert!(
+            peak as u64 <= used + UNCOUNTED,
+            "{name}: peak {peak} more than {UNCOUNTED} above the {used} bytes counted"
+        );
+        assert!(
+            total as u64 <= used + UNCOUNTED + ALLOCATED_PER_INPUT_BYTE * input,
+            "{name}: {total} bytes allocated, more than {UNCOUNTED} and {ALLOCATED_PER_INPUT_BYTE} \
+             per input byte above the {used} counted"
+        );
+        assert_eq!(
+            within.components[0].data, image.components[0].data,
+            "{name}"
+        );
+        assert_limit_exceeded(Some(justjp2::decode_with_limit(&data, used - 1)), used - 1);
+    }
+}
+
+fn many_components(comps: u16, tiles: u32) -> Vec<u8> {
+    let num_decomp = 32u8;
+    let mut w = VecWriter::new();
+    w.write_u16_be(SOC);
+    write_siz(
+        &mut w,
+        &SizMarker {
+            profile: 0,
+            width: tiles,
+            height: 1,
+            x_offset: 0,
+            y_offset: 0,
+            tile_width: 1,
+            tile_height: 1,
+            tile_x_offset: 0,
+            tile_y_offset: 0,
+            num_comps: comps,
+            comps: vec![
+                SizComp {
+                    precision: 7,
+                    dx: 255,
+                    dy: 255,
+                };
+                usize::from(comps)
+            ],
+        },
+    );
+    write_cod(
+        &mut w,
+        &CodMarker {
+            coding_style: 0,
+            prog_order: 4,
+            num_layers: 1,
+            mct: 0,
+            num_decomp,
+            cblk_width_exp: 4,
+            cblk_height_exp: 4,
+            cblk_style: 0,
+            transform: 1,
+            precinct_sizes: Vec::new(),
+        },
+    );
+    write_qcd(
+        &mut w,
+        &QcdMarker {
+            quant_style: 2 << 5,
+            stepsizes: vec![8 << 3; 1 + 3 * usize::from(num_decomp)],
+        },
+    );
+    for tile in 0..tiles {
+        let body = if tile == 0 {
+            usize::from(comps) * (usize::from(num_decomp) + 1)
+        } else {
+            0
+        };
+        write_sot(
+            &mut w,
+            &SotMarker {
+                tile_index: tile as u16,
+                tile_part_len: 14 + body as u32,
+                tile_part_no: 0,
+                num_tile_parts: 1,
+            },
+        );
+        w.write_u16_be(SOD);
+        w.write_bytes(&vec![0u8; body]);
+    }
+    w.write_u16_be(EOC);
+    w.into_vec()
+}
+
+#[test]
+fn the_records_of_every_component_resolution_and_precinct_are_counted() {
+    let data = many_components(1024, 16);
+    let mut budget = Budget::new(u64::MAX);
+    let (peak, total) = allocated_while(|| {
+        j2k::j2k_decode_with_budget(&data, 32, &mut budget).unwrap();
+    });
+    eprintln!(
+        "1024 components of 33 resolutions, a precinct each, in 16 tiles at reduce 32: {} input bytes, \
+         {} bytes counted, {total} allocated, peak {peak}",
+        data.len(),
+        budget.used(),
+    );
+    let slack = 1024;
+    assert!(
+        total as u64 <= budget.used() + data.len() as u64 + slack,
+        "{total} bytes allocated, more than the input and {slack} above the {} counted",
+        budget.used()
+    );
 }
 
 fn qcc_in_every_tile(tiles: u32) -> Vec<u8> {

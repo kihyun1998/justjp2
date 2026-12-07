@@ -1,3 +1,4 @@
+use justjp2::budget::Budget;
 use justjp2::pi::{packet_order, PacketIndex, PiComponent, PiResolution};
 use justjp2::types::ProgOrder;
 
@@ -33,7 +34,8 @@ fn order(
     comps: &[PiComponent],
     x0: u32,
 ) -> Vec<(u32, u32, u32, u32)> {
-    packet_order(order, layers, x0, 0, comps)
+    packet_order(order, layers, x0, 0, comps, &mut Budget::new(u64::MAX))
+        .unwrap()
         .into_iter()
         .map(|p: PacketIndex| (p.layer, p.res, p.comp, p.precinct))
         .collect()

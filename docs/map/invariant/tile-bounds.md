@@ -7,7 +7,7 @@ Tile `(tx, ty)` covers `x` from `max(XTOsiz + tx * XTsiz, XOsiz)` to `min(XTOsiz
 The rectangle a tile's samples are decoded into, the position they are placed at in the image, and the grid that numbers the tiles must come from the same formula, or tiles land displaced and nothing fails. Since #5 they do: `j2k::tile_grid` gives the grid, `j2k::tile_rect` the rectangle of an index through it, `j2k::component_rect` the division by the sub-sampling factor, and the placement and the tile decoder both take their rectangles from those, reduced by `j2k::reduced` at a reduced resolution.
 
 ## Territories it holds in
-- [tiling](../territory/tiling.md) — `j2k::tile_grid`, `tile_rect`, `component_rect`, `reduced`, and the placement in `j2k::j2k_decode_with_reduce`; `j2k::check_main_header` caps the grid.
+- [tiling](../territory/tiling.md) — `j2k::tile_grid`, `tile_rect`, `component_rect`, `reduced`, and the placement in `j2k::j2k_decode_with_budget`; `j2k::check_main_header` caps the grid.
 - [codestream-framing](../territory/codestream-framing.md) — `Isot` must name a tile of `tile_grid`.
 - [packet-order](../territory/packet-order.md) — the position-led orders start from `tile_rect`'s corner.
 

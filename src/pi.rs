@@ -2,6 +2,8 @@
 //! which the packets of a tile appear, for the five progression orders of
 //! ITU-T T.800 B.12.1.
 
+use crate::budget::Budget;
+use crate::error::Result;
 use crate::types::ProgOrder;
 
 /// One resolution level of a tile-component, as the packet order needs it.
@@ -42,16 +44,24 @@ pub struct PacketIndex {
     pub precinct: u32,
 }
 
+type PrecinctKey = ((u64, u64, u64, u64), u32, u32, u32);
+
 /// The packets of a tile whose top-left corner on the reference grid is
 /// (`tile_x0`, `tile_y0`), in progression order `order` with `num_layers`
 /// layers (T.800 B.12.1). A resolution with no precincts has no packets.
+/// The list, and for a position-led order a key for each precinct, are
+/// charged to `budget` before they are allocated.
+///
+/// # Errors
+/// `LimitExceeded` when `budget` cannot take them.
 pub fn packet_order(
     order: ProgOrder,
     num_layers: u32,
     tile_x0: u32,
     tile_y0: u32,
     comps: &[PiComponent],
-) -> Vec<PacketIndex> {
+    budget: &mut Budget,
+) -> Result<Vec<PacketIndex>> {
     let max_res = comps
         .iter()
         .map(|c| c.resolutions.len() as u32)
@@ -63,7 +73,13 @@ pub fn packet_order(
             .get(res as usize)
             .map_or(0, |r| r.precincts_across * r.precincts_down)
     };
-    let mut packets = Vec::new();
+    let total: u64 = comps
+        .iter()
+        .flat_map(|c| &c.resolutions)
+        .map(|r| u64::from(r.precincts_across) * u64::from(r.precincts_down))
+        .fold(0, u64::saturating_add);
+    budget.charge::<PacketIndex>(total.saturating_mul(u64::from(num_layers)))?;
+    let mut packets = Vec::with_capacity(total as usize * num_layers as usize);
     match order {
         ProgOrder::Lrcp | ProgOrder::Rlcp => {
             let lrcp = order == ProgOrder::Lrcp;
@@ -89,7 +105,8 @@ pub fn packet_order(
             }
         }
         ProgOrder::Rpcl | ProgOrder::Pcrl | ProgOrder::Cprl => {
-            let mut keyed = Vec::new();
+            budget.charge::<PrecinctKey>(total)?;
+            let mut keyed: Vec<PrecinctKey> = Vec::with_capacity(total as usize);
             for (comp, c) in comps.iter().enumerate() {
                 let levels = (c.resolutions.len() as u32).saturating_sub(1);
                 for (res, r) in c.resolutions.iter().enumerate() {
@@ -127,7 +144,7 @@ pub fn packet_order(
             }
         }
     }
-    packets
+    Ok(packets)
 }
 
 fn start_on_grid(origin: u32, pp: u32, d: u32, level: u32, tile_origin: u32, index: u32) -> u64 {

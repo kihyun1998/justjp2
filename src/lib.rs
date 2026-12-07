@@ -1,4 +1,5 @@
 pub mod bio;
+pub mod budget;
 pub mod dwt;
 pub mod error;
 pub mod htj2k;
@@ -83,12 +84,29 @@ impl Default for EncodeParams {
     }
 }
 
-/// Decode a JPEG 2000 file (auto-detects J2K vs JP2 format).
+/// The limit [`decode`] and [`decode_with_reduce`] decode under, in bytes,
+/// counted as [`decode_with_limit`] counts them.
+///
+/// How many samples it takes depends on the coding. Irreversibly coded with
+/// 4×4 code-blocks, the costliest coding where no precinct cuts a code-block
+/// smaller, it takes an image of 2^28 samples. At larger code-blocks it takes
+/// more: with 64×64 code-blocks and five levels, about 4.3 × 10^8 samples
+/// irreversible and 1.07 × 10^9 reversible. Where precincts cut code-blocks
+/// smaller it takes fewer: about 2.4 × 10^7 samples with a precinct per
+/// sample.
+pub const DEFAULT_LIMIT: u64 = 1 << 33;
+
+/// Decode a JPEG 2000 file (auto-detects J2K vs JP2 format), under
+/// [`DEFAULT_LIMIT`].
+///
+/// # Errors
+/// `Jp2Error::LimitExceeded` when the decode would allocate more than
+/// [`DEFAULT_LIMIT`] bytes, counted as [`decode_with_limit`] counts them.
 pub fn decode(data: &[u8]) -> Result<Image> {
     decode_with_reduce(data, 0)
 }
 
-/// Decode a JPEG 2000 file at a reduced resolution.
+/// Decode a JPEG 2000 file at a reduced resolution, under [`DEFAULT_LIMIT`].
 ///
 /// # Arguments
 /// * `data` - The encoded JPEG 2000 data
@@ -99,18 +117,47 @@ pub fn decode(data: &[u8]) -> Result<Image> {
 ///
 /// # Errors
 /// `Jp2Error::InvalidData` when `reduce` exceeds the number of decomposition
-/// levels of a tile.
+/// levels of a tile; `Jp2Error::LimitExceeded` as [`decode`].
 pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
-    if data.len() < 4 {
-        return Err(Jp2Error::InvalidData(
-            "data too short to detect format".to_string(),
-        ));
-    }
+    decode_with_reduce_and_limit(data, reduce, DEFAULT_LIMIT)
+}
 
-    match detect_format(data)? {
-        CodecFormat::Jp2 => jp2::jp2_decode_with_reduce(data, reduce),
-        CodecFormat::J2k => j2k::j2k_decode_with_reduce(data, reduce),
-    }
+/// [`decode`], failing with `Jp2Error::LimitExceeded` before an allocation
+/// that would bring the bytes counted for the decode past `limit`.
+///
+/// Counted is every buffer whose size the headers set, through the image,
+/// tile, component, resolution, precinct and code-block counts and sizes
+/// they declare: the image's sample buffers; the list of tiles; each
+/// tile's components; each tile-component's sample buffers, the wavelet
+/// transform's working buffers, its quantization step sizes and its records
+/// of resolutions and sub-bands; each precinct's records, and the code-block
+/// records and the two tag trees of each of its sub-bands; each tile's list
+/// of packets in progression order; and the block decoder's workspace, kept
+/// for the whole decode and reallocated only when a code-block does not fit
+/// it. Each is counted when it is allocated and not given back when it is
+/// freed, so the counted part of what a decode holds at once never exceeds
+/// the count.
+///
+/// Not counted: `data` itself; what the decoder copies or reads from it,
+/// which grows with its length (each tile's packet data, the contributions
+/// one packet header lists, each code-block's coded bytes and the lengths of
+/// its codeword segments, the marker segments); and the precinct sizes of a
+/// tile's coding style, at most 33 pairs.
+pub fn decode_with_limit(data: &[u8], limit: u64) -> Result<Image> {
+    decode_with_reduce_and_limit(data, 0, limit)
+}
+
+/// [`decode_with_reduce`] with the limit of [`decode_with_limit`]. The
+/// image's and each tile-component's sample buffers are counted at the
+/// reduced size; the records of every resolution, its precincts and
+/// code-blocks are counted, the discarded resolutions included, since they
+/// are built too.
+pub fn decode_with_reduce_and_limit(data: &[u8], reduce: u32, limit: u64) -> Result<Image> {
+    let codestream = match detect_format(data)? {
+        CodecFormat::Jp2 => jp2::jp2_codestream(data)?,
+        CodecFormat::J2k => data,
+    };
+    j2k::j2k_decode_with_budget(codestream, reduce, &mut budget::Budget::new(limit))
 }
 
 /// Decode only a specific rectangular region of the image.

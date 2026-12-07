@@ -34,29 +34,42 @@ impl TgtTree {
     ///
     /// A dimension of zero is taken as one, so the tree always has a root.
     pub fn create(num_leafs_h: u32, num_leafs_v: u32) -> Self {
-        let mut levels = Vec::new();
-        let mut total_nodes = 0usize;
-        let mut w = num_leafs_h.max(1);
-        let mut h = num_leafs_v.max(1);
-
-        loop {
-            levels.push((total_nodes, w, h));
-            total_nodes += (w as usize) * (h as usize);
-            if w == 1 && h == 1 {
-                break;
-            }
-            w = w.div_ceil(2);
-            h = h.div_ceil(2);
-        }
-
-        let nodes = vec![TgtNode::default(); total_nodes];
-
+        let (num_levels, total_nodes) = Self::shape(num_leafs_h, num_leafs_v);
+        let mut levels = Vec::with_capacity(num_levels);
+        levels.extend(Self::levels(num_leafs_h, num_leafs_v));
         Self {
             num_leafs_h,
             num_leafs_v,
-            nodes,
+            nodes: vec![TgtNode::default(); total_nodes],
             levels,
         }
+    }
+
+    /// The bytes [`TgtTree::create`] allocates for a tree of `num_leafs_h` ×
+    /// `num_leafs_v` leaves.
+    pub fn heap_bytes(num_leafs_h: u32, num_leafs_v: u32) -> u64 {
+        let (num_levels, total_nodes) = Self::shape(num_leafs_h, num_leafs_v);
+        (num_levels * std::mem::size_of::<(usize, u32, u32)>()
+            + total_nodes * std::mem::size_of::<TgtNode>()) as u64
+    }
+
+    fn shape(num_leafs_h: u32, num_leafs_v: u32) -> (usize, usize) {
+        Self::levels(num_leafs_h, num_leafs_v).fold((0, 0), |(count, _), (start, w, h)| {
+            (count + 1, start + w as usize * h as usize)
+        })
+    }
+
+    fn levels(num_leafs_h: u32, num_leafs_v: u32) -> impl Iterator<Item = (usize, u32, u32)> {
+        let leaves = (0, num_leafs_h.max(1), num_leafs_v.max(1));
+        std::iter::successors(Some(leaves), |&(start, w, h)| {
+            (w > 1 || h > 1).then(|| {
+                (
+                    start + w as usize * h as usize,
+                    w.div_ceil(2),
+                    h.div_ceil(2),
+                )
+            })
+        })
     }
 
     /// 전체 노드 수

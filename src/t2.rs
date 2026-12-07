@@ -13,6 +13,7 @@
 //! precede a packet and an EPH marker follow its header, as COD allows (A.8).
 
 use crate::bio::BioReader;
+use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
 use crate::marker::{EPH, SOP};
 use crate::t1::CblkStyle;
@@ -67,14 +68,21 @@ pub struct PrecinctBand {
 
 impl PrecinctBand {
     /// A precinct band of `width` × `height` code-blocks, none received yet.
-    pub fn new(width: u32, height: u32) -> Self {
-        Self {
+    /// Its code-block records and its two tag trees are charged to `budget`
+    /// before they are allocated.
+    ///
+    /// # Errors
+    /// `LimitExceeded` when `budget` cannot take them.
+    pub fn new(width: u32, height: u32, budget: &mut Budget) -> Result<Self> {
+        budget.charge::<CodeBlock>(u64::from(width) * u64::from(height))?;
+        budget.charge_bytes(2 * TgtTree::heap_bytes(width, height))?;
+        Ok(Self {
             width,
             height,
             blocks: vec![CodeBlock::default(); width as usize * height as usize],
             inclusion: TgtTree::create(width, height),
             zero_bitplanes: TgtTree::create(width, height),
-        }
+        })
     }
 }
 

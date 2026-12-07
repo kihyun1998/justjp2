@@ -59,7 +59,8 @@ pub fn nominal_range(precision: u32, orient: Orient) -> u32 {
 ///
 /// Returns `None` when an exponent would fall below 0.
 pub fn derive_step_sizes(ll: StepSize, num_decomp: u32) -> Option<Vec<StepSize>> {
-    let mut steps = vec![ll];
+    let mut steps = Vec::with_capacity(1 + 3 * num_decomp as usize);
+    steps.push(ll);
     for level in 0..num_decomp {
         let exponent = u32::from(ll.exponent).checked_sub(level)?;
         let step = StepSize {

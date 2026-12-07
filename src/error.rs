@@ -3,6 +3,7 @@ use std::fmt;
 
 /// justjp2 에러 타입
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum Jp2Error {
     /// I/O 에러
     Io(std::io::Error),
@@ -18,6 +19,12 @@ pub enum Jp2Error {
     OutOfBounds { offset: usize, len: usize },
     /// 잘못된 상태
     InvalidState(String),
+    /// The decode would allocate more than its limit, and stopped before the
+    /// allocation that would pass it. `limit` is the limit in bytes; `needed`
+    /// is the bytes the decode had counted, the refused allocation included,
+    /// so the whole decode needs at least that many. [`u64::MAX`] stands for
+    /// more than a `u64` holds.
+    LimitExceeded { limit: u64, needed: u64 },
 }
 
 impl fmt::Display for Jp2Error {
@@ -34,6 +41,11 @@ impl fmt::Display for Jp2Error {
                 write!(f, "out of bounds: offset {offset}, length {len}")
             }
             Self::InvalidState(msg) => write!(f, "invalid state: {msg}"),
+            Self::LimitExceeded { limit, needed } => write!(
+                f,
+                "allocation limit exceeded: the decode needs at least {needed} bytes, \
+                 the limit is {limit}"
+            ),
         }
     }
 }

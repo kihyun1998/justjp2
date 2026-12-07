@@ -14,12 +14,13 @@
 //! each sub-band's rectangle, precincts partition each resolution, and
 //! code-blocks partition each sub-band, both anchored at (0, 0).
 
-use crate::dwt;
+use crate::budget::Budget;
+use crate::dwt::{self, InverseScratch};
 use crate::error::{Jp2Error, Result};
 use crate::mct;
 use crate::pi::{self, PiComponent, PiResolution};
 use crate::quantize::{self, StepSize};
-use crate::t1::{Orient, MAX_BITPLANES, T1};
+use crate::t1::{to_signed, Orient, MAX_BITPLANES, T1};
 use crate::t2::{self, PacketSyntax, PrecinctBand};
 use crate::types::ProgOrder;
 
@@ -237,6 +238,7 @@ fn build_resolution(
     quantization: &Quantization,
     r: u32,
     (res_rect, pi): (Rect, PiResolution),
+    budget: &mut Budget,
 ) -> Result<Resolution> {
     let nl = coding.num_decomp;
     let (ppx, ppy) = (pi.ppx, pi.ppy);
@@ -261,6 +263,7 @@ fn build_resolution(
         Ok((step, max_bitplanes))
     };
 
+    budget.charge::<Band>(if r == 0 { 1 } else { 3 })?;
     let bands = if r == 0 {
         let (step, max_bitplanes) = step_and_bitplanes(0)?;
         vec![Band {
@@ -274,28 +277,32 @@ fn build_resolution(
     } else {
         let lower = resolution_rect(tile_comp, nl, r - 1);
         let nb = nl - r + 1;
-        [(Orient::HL, 1, 0), (Orient::LH, 0, 1), (Orient::HH, 1, 1)]
+        let mut bands = Vec::with_capacity(3);
+        for (j, (orient, xob, yob)) in [(Orient::HL, 1, 0), (Orient::LH, 0, 1), (Orient::HH, 1, 1)]
             .into_iter()
             .enumerate()
-            .map(|(j, (orient, xob, yob))| {
-                let (step, max_bitplanes) = step_and_bitplanes(1 + 3 * (r as usize - 1) + j)?;
-                Ok(Band {
-                    orient,
-                    rect: band_rect(tile_comp, nb, xob, yob),
-                    buf_x: xob * lower.width(),
-                    buf_y: yob * lower.height(),
-                    step,
-                    max_bitplanes,
-                })
-            })
-            .collect::<Result<Vec<_>>>()?
+        {
+            let (step, max_bitplanes) = step_and_bitplanes(1 + 3 * (r as usize - 1) + j)?;
+            bands.push(Band {
+                orient,
+                rect: band_rect(tile_comp, nb, xob, yob),
+                buf_x: xob * lower.width(),
+                buf_y: yob * lower.height(),
+                step,
+                max_bitplanes,
+            });
+        }
+        bands
     };
 
     let first_px = res_rect.x0 >> ppx;
     let first_py = res_rect.y0 >> ppy;
 
-    let mut precincts = Vec::new();
-    let mut geometry = Vec::new();
+    let count = u64::from(pi.precincts_across) * u64::from(pi.precincts_down);
+    budget.charge_nested::<PrecinctBand>(count, bands.len() as u64)?;
+    budget.charge_nested::<PrecinctBandGeometry>(count, bands.len() as u64)?;
+    let mut precincts = Vec::with_capacity(count as usize);
+    let mut geometry = Vec::with_capacity(count as usize);
     for py in 0..pi.precincts_down {
         for px in 0..pi.precincts_across {
             let mut bands_here = Vec::with_capacity(bands.len());
@@ -309,7 +316,7 @@ fn build_resolution(
                 }
                 .intersect(&band.rect);
                 if precinct.is_empty() {
-                    bands_here.push(PrecinctBand::new(0, 0));
+                    bands_here.push(PrecinctBand::new(0, 0, budget)?);
                     geometry_here.push(PrecinctBandGeometry {
                         first_x: 0,
                         first_y: 0,
@@ -320,7 +327,7 @@ fn build_resolution(
                 let first_y = precinct.y0 >> cblk_h_exp;
                 let across = precinct.x1.div_ceil(1 << cblk_w_exp) - first_x;
                 let down = precinct.y1.div_ceil(1 << cblk_h_exp) - first_y;
-                bands_here.push(PrecinctBand::new(across, down));
+                bands_here.push(PrecinctBand::new(across, down, budget)?);
                 geometry_here.push(PrecinctBandGeometry { first_x, first_y });
             }
             precincts.push(bands_here);
@@ -346,6 +353,9 @@ fn build_resolution(
 /// tile-parts, in order), `tile` its rectangle on the reference grid,
 /// `components` the tile's components on their own grids, and `reduce` the
 /// number of finest resolution levels to discard, at most `coding.num_decomp`.
+/// What [`decode_with_limit`](crate::decode_with_limit) counts for a tile is
+/// charged to `budget` before it is allocated. `blocks` is the block
+/// decoder's workspace, kept from tile to tile.
 ///
 /// Returns each component's samples, row-major: the rectangle of resolution
 /// `num_decomp − reduce` of the tile-component (T.800 B-14).
@@ -355,6 +365,8 @@ pub fn decode_tile(
     components: &[TileComponent],
     coding: &TileCoding,
     reduce: u32,
+    budget: &mut Budget,
+    blocks: &mut T1,
 ) -> Result<Vec<Vec<i32>>> {
     let nl = coding.num_decomp;
     let keep = nl.checked_sub(reduce).ok_or_else(|| {
@@ -363,20 +375,22 @@ pub fn decode_tile(
         ))
     })?;
 
-    let pis = components
-        .iter()
-        .map(|comp| {
-            (0..=nl)
-                .map(|r| resolution_pi(comp.rect(), coding, r))
-                .collect::<Result<Vec<_>>>()
-        })
-        .collect::<Result<Vec<_>>>()?;
+    let levels = nl as usize + 1;
+    budget.charge_nested::<(Rect, PiResolution)>(components.len() as u64, levels as u64)?;
+    let mut pis = Vec::with_capacity(components.len());
+    for comp in components {
+        let mut comp_pis = Vec::with_capacity(levels);
+        for r in 0..=nl {
+            comp_pis.push(resolution_pi(comp.rect(), coding, r)?);
+        }
+        pis.push(comp_pis);
+    }
 
     let precincts: u64 = pis
         .iter()
         .flatten()
         .map(|(_, pi)| u64::from(pi.precincts_across) * u64::from(pi.precincts_down))
-        .sum();
+        .fold(0, u64::saturating_add);
     let packets = precincts.saturating_mul(u64::from(coding.num_layers));
     if packets > body.len() as u64 {
         return Err(Jp2Error::InvalidData(format!(
@@ -392,26 +406,34 @@ pub fn decode_tile(
             components.len()
         )));
     }
-    let mut resolutions: Vec<Vec<Resolution>> = Vec::with_capacity(components.len());
+    budget.charge_nested::<Resolution>(components.len() as u64, levels as u64)?;
+    let mut resolutions = Vec::with_capacity(components.len());
     for ((comp, comp_pis), quantization) in components.iter().zip(pis).zip(&coding.quantization) {
-        resolutions.push(
-            comp_pis
-                .into_iter()
-                .zip(0..)
-                .map(|(pi, r)| build_resolution(comp.rect(), coding, quantization, r, pi))
-                .collect::<Result<Vec<_>>>()?,
-        );
+        let mut comp_resolutions = Vec::with_capacity(levels);
+        for (pi, r) in comp_pis.into_iter().zip(0..) {
+            comp_resolutions.push(build_resolution(
+                comp.rect(),
+                coding,
+                quantization,
+                r,
+                pi,
+                budget,
+            )?);
+        }
+        resolutions.push(comp_resolutions);
     }
 
-    read_packets(body, tile, components, coding, &mut resolutions)?;
+    read_packets(body, tile, components, coding, &mut resolutions, budget)?;
 
+    budget.charge::<Vec<i32>>(components.len() as u64)?;
     let mut samples = Vec::with_capacity(components.len());
     if coding.reversible {
         for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
             let out = resolution_rect(comp.rect(), nl, keep);
             let kept = &comp_resolutions[..=keep as usize];
-            let mut buf = decode_code_blocks(out, kept, coding)?;
-            dwt::dwt53_inverse_2d_at(&mut buf, out, keep);
+            let mut buf = decode_code_blocks(out, kept, coding, budget, blocks)?;
+            let mut scratch = InverseScratch::charged(out, keep, budget)?;
+            dwt::dwt53_inverse_2d_at(&mut buf, out, keep, &mut scratch);
             samples.push(buf);
         }
         if let [c0, c1, c2, ..] = samples.as_mut_slice() {
@@ -420,13 +442,15 @@ pub fn decode_tile(
             }
         }
     } else {
+        budget.charge::<Vec<f64>>(components.len() as u64)?;
         let mut real = Vec::with_capacity(components.len());
         for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
             let out = resolution_rect(comp.rect(), nl, keep);
             let kept = &comp_resolutions[..=keep as usize];
-            let doubled = decode_code_blocks(out, kept, coding)?;
-            let mut buf = dequantize(comp.precision, out, kept, &doubled);
-            dwt::dwt97_inverse_2d_at(&mut buf, out, keep);
+            let doubled = decode_code_blocks(out, kept, coding, budget, blocks)?;
+            let mut buf = dequantize(comp.precision, out, kept, &doubled, budget)?;
+            let mut scratch = InverseScratch::charged(out, keep, budget)?;
+            dwt::dwt97_inverse_2d_at(&mut buf, out, keep, &mut scratch);
             real.push(buf);
         }
         if let [c0, c1, c2, ..] = real.as_mut_slice() {
@@ -435,6 +459,7 @@ pub fn decode_tile(
             }
         }
         for comp in real {
+            budget.charge::<i32>(comp.len() as u64)?;
             samples.push(
                 comp.into_iter()
                     .map(|v| v.round_ties_even() as i32)
@@ -456,7 +481,10 @@ fn read_packets(
     components: &[TileComponent],
     coding: &TileCoding,
     resolutions: &mut [Vec<Resolution>],
+    budget: &mut Budget,
 ) -> Result<()> {
+    budget.charge::<PiComponent>(components.len() as u64)?;
+    budget.charge::<PiResolution>(resolutions.iter().map(|r| r.len() as u64).sum())?;
     let comps: Vec<PiComponent> = components
         .iter()
         .zip(resolutions.iter())
@@ -474,7 +502,8 @@ fn read_packets(
         tile.x0,
         tile.y0,
         &comps,
-    ) {
+        budget,
+    )? {
         let res = &mut resolutions[packet.comp as usize][packet.res as usize];
         let bands = &mut res.precincts[packet.precinct as usize];
         pos += t2::read_packet(&body[pos..], packet.layer, bands, coding.packet_syntax)?;
@@ -486,18 +515,24 @@ fn decode_code_blocks(
     out: Rect,
     resolutions: &[Resolution],
     coding: &TileCoding,
+    budget: &mut Budget,
+    blocks: &mut T1,
 ) -> Result<Vec<i32>> {
+    budget.charge::<i32>(u64::from(out.width()) * u64::from(out.height()))?;
     let width = out.width() as usize;
-    let height = out.height() as usize;
-    let len = width
-        .checked_mul(height)
-        .ok_or_else(|| Jp2Error::InvalidData("tile-component too large".to_string()))?;
-    let mut buf = vec![0i32; len];
+    let mut buf = vec![0i32; width * out.height() as usize];
 
     for res in resolutions {
         for (bands, geometry) in res.precincts.iter().zip(&res.geometry) {
             for ((precinct_band, place), band) in bands.iter().zip(geometry).zip(&res.bands) {
-                decode_precinct_band(&mut buf, width, res, band, precinct_band, place, coding)?;
+                decode_precinct_band(
+                    &mut buf,
+                    width,
+                    (res, band, precinct_band, place),
+                    coding,
+                    budget,
+                    blocks,
+                )?;
             }
         }
     }
@@ -509,7 +544,9 @@ fn dequantize(
     out_rect: Rect,
     resolutions: &[Resolution],
     doubled: &[i32],
-) -> Vec<f64> {
+    budget: &mut Budget,
+) -> Result<Vec<f64>> {
+    budget.charge::<f64>(doubled.len() as u64)?;
     let stride = out_rect.width() as usize;
     let mut out = vec![0.0; doubled.len()];
     for band in resolutions.iter().flat_map(|res| &res.bands) {
@@ -526,17 +563,16 @@ fn dequantize(
             );
         }
     }
-    out
+    Ok(out)
 }
 
 fn decode_precinct_band(
     buf: &mut [i32],
     stride: usize,
-    res: &Resolution,
-    band: &Band,
-    precinct_band: &PrecinctBand,
-    place: &PrecinctBandGeometry,
+    (res, band, precinct_band, place): (&Resolution, &Band, &PrecinctBand, &PrecinctBandGeometry),
     coding: &TileCoding,
+    budget: &mut Budget,
+    t1: &mut T1,
 ) -> Result<()> {
     let decode = if coding.reversible {
         T1::decode_cblk
@@ -574,9 +610,9 @@ fn decode_precinct_band(
                 )));
             }
 
-            let mut t1 = T1::new(area.width(), area.height());
+            t1.reset_for(area.width(), area.height(), budget)?;
             decode(
-                &mut t1,
+                t1,
                 &block.data,
                 block.num_passes,
                 band.orient,
@@ -585,14 +621,14 @@ fn decode_precinct_band(
                 coding.packet_syntax.cblk_style,
                 &block.segments,
             )?;
-            let values = t1.get_data_as_i32();
-
             let w = area.width() as usize;
             let left = (band.buf_x + area.x0 - band.rect.x0) as usize;
             let top = (band.buf_y + area.y0 - band.rect.y0) as usize;
-            for (row, chunk) in values.chunks(w.max(1)).enumerate() {
+            for (row, chunk) in t1.data.chunks(w.max(1)).enumerate() {
                 let start = (top + row) * stride + left;
-                buf[start..start + chunk.len()].copy_from_slice(chunk);
+                for (d, &v) in buf[start..start + chunk.len()].iter_mut().zip(chunk) {
+                    *d = to_signed(v);
+                }
             }
         }
     }

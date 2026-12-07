@@ -3,6 +3,8 @@
 //! Implements both the 5/3 reversible (Le Gall) transform for lossless coding
 //! and the 9/7 irreversible (CDF 9/7) transform for lossy coding.
 
+use crate::budget::Budget;
+use crate::error::Result;
 use crate::tcd::{resolution_rect, Rect};
 
 // ---------------------------------------------------------------------------
@@ -25,18 +27,16 @@ fn even_count(n: usize, i0: u32) -> usize {
     (n + 1 - (i0 & 1) as usize) / 2
 }
 
-fn interleave<T: Copy, U: From<T> + Copy + Default>(data: &[T], i0: u32) -> Vec<U> {
+fn interleave<T: Copy, U: From<T>>(data: &[T], i0: u32, out: &mut [U]) {
     let n = data.len();
     let odd = (i0 & 1) as usize;
     let n_low = even_count(n, i0);
-    let mut out = vec![U::default(); n];
     for (k, &v) in data[..n_low].iter().enumerate() {
         out[2 * k + odd] = U::from(v);
     }
     for (k, &v) in data[n_low..].iter().enumerate() {
         out[2 * k + 1 - odd] = U::from(v);
     }
-    out
 }
 
 fn deinterleave<U, T>(y: impl Fn(usize) -> U, i0: u32, data: &mut [T], f: impl Fn(U) -> T) {
@@ -91,6 +91,10 @@ pub fn dwt53_forward_1d_at(data: &mut [i32], i0: u32) {
 /// indices `i0 .. i0 + data.len()`, given packed as `[low | high]`. The
 /// result is in absolute-index order.
 pub fn dwt53_inverse_1d_at(data: &mut [i32], i0: u32) {
+    inverse_1d_at(data, i0);
+}
+
+fn dwt53_inverse_line(data: &mut [i32], i0: u32, y: &mut [i64], x: &mut [i64]) {
     let n = data.len();
     if n == 0 {
         return;
@@ -103,11 +107,11 @@ pub fn dwt53_inverse_1d_at(data: &mut [i32], i0: u32) {
         return;
     }
 
-    let y: Vec<i64> = interleave(data, i0);
+    let y = &mut y[..n];
+    interleave(data, i0, y);
     let ye = |p: isize| y[mirror(p, n)];
     let is_even = |p: isize| is_even_at(p, odd);
 
-    let mut x = vec![0i64; n + 2];
     let at = |p: isize| (p + 1) as usize;
     for p in -1..=(n as isize) {
         if is_even(p) {
@@ -141,26 +145,26 @@ pub fn dwt53_inverse_1d(data: &mut [i32]) {
     dwt53_inverse_1d_at(data, 0);
 }
 
-fn transform_rows<T>(data: &mut [T], stride: usize, rect: Rect, f: fn(&mut [T], u32)) {
+fn transform_rows<T>(data: &mut [T], stride: usize, rect: Rect, mut f: impl FnMut(&mut [T], u32)) {
     let w = (rect.x1 - rect.x0) as usize;
     for row in 0..(rect.y1 - rect.y0) as usize {
         f(&mut data[row * stride..row * stride + w], rect.x0);
     }
 }
 
-fn transform_columns<T: Copy + Default>(
+fn transform_columns<T: Copy>(
     data: &mut [T],
     stride: usize,
     rect: Rect,
-    f: fn(&mut [T], u32),
+    col: &mut [T],
+    mut f: impl FnMut(&mut [T], u32),
 ) {
-    let h = (rect.y1 - rect.y0) as usize;
-    let mut col = vec![T::default(); h];
+    let col = &mut col[..(rect.y1 - rect.y0) as usize];
     for c in 0..(rect.x1 - rect.x0) as usize {
         for (r, v) in col.iter_mut().enumerate() {
             *v = data[r * stride + c];
         }
-        f(&mut col, rect.y0);
+        f(col, rect.y0);
         for (r, v) in col.iter().enumerate() {
             data[r * stride + c] = *v;
         }
@@ -169,19 +173,106 @@ fn transform_columns<T: Copy + Default>(
 
 fn forward_2d_at<T: Copy + Default>(data: &mut [T], rect: Rect, levels: u32, f: fn(&mut [T], u32)) {
     let stride = (rect.x1 - rect.x0) as usize;
+    let mut col = vec![T::default(); (rect.y1 - rect.y0) as usize];
     for k in 0..levels {
         let r = resolution_rect(rect, levels, levels - k);
-        transform_columns(data, stride, r, f);
+        transform_columns(data, stride, r, &mut col, f);
         transform_rows(data, stride, r, f);
     }
 }
 
-fn inverse_2d_at<T: Copy + Default>(data: &mut [T], rect: Rect, levels: u32, f: fn(&mut [T], u32)) {
+/// A sample type the inverse transform runs on: `i32` for the 5/3, `f64`
+/// for the 9/7.
+pub trait InverseSample: Copy + Default {
+    /// The type the lifting steps compute in.
+    type Wide: Copy + Default;
+    /// How many samples the extended signal has beyond the line's own.
+    const EXTENSION: u64;
+    /// The 1D inverse of `data`, at absolute index `i0`, computing in `y`
+    /// and `x`, which hold at least the line's length and the extended
+    /// length.
+    fn inverse_line(data: &mut [Self], i0: u32, y: &mut [Self::Wide], x: &mut [Self::Wide]);
+}
+
+impl InverseSample for i32 {
+    type Wide = i64;
+    const EXTENSION: u64 = 2;
+    fn inverse_line(data: &mut [i32], i0: u32, y: &mut [i64], x: &mut [i64]) {
+        dwt53_inverse_line(data, i0, y, x);
+    }
+}
+
+impl InverseSample for f64 {
+    type Wide = f64;
+    const EXTENSION: u64 = 2 * EXT_97 as u64;
+    fn inverse_line(data: &mut [f64], i0: u32, y: &mut [f64], x: &mut [f64]) {
+        dwt97_inverse_line(data, i0, y, x);
+    }
+}
+
+/// The working buffers of a 2D inverse transform: one column of the
+/// tile-component, and the interleaved and the extended copy of its longest
+/// row or column. A transform of no levels needs none.
+pub struct InverseScratch<T: InverseSample> {
+    col: Vec<T>,
+    y: Vec<T::Wide>,
+    x: Vec<T::Wide>,
+}
+
+impl<T: InverseSample> InverseScratch<T> {
+    fn lengths(rect: Rect, levels: u32) -> (u64, u64, u64) {
+        if levels == 0 {
+            return (0, 0, 0);
+        }
+        let h = u64::from(rect.y1 - rect.y0);
+        let n = u64::from(rect.x1 - rect.x0).max(h);
+        (h, n, n + T::EXTENSION)
+    }
+
+    /// The buffers for `levels` levels of a tile-component spanning `rect`.
+    pub fn new(rect: Rect, levels: u32) -> Self {
+        let (h, n, extended) = Self::lengths(rect, levels);
+        Self {
+            col: vec![T::default(); h as usize],
+            y: vec![T::Wide::default(); n as usize],
+            x: vec![T::Wide::default(); extended as usize],
+        }
+    }
+
+    /// [`InverseScratch::new`], charged to `budget` before it is allocated.
+    ///
+    /// # Errors
+    /// `Jp2Error::LimitExceeded` when the buffers would pass the limit.
+    pub fn charged(rect: Rect, levels: u32, budget: &mut Budget) -> Result<Self> {
+        let (h, n, extended) = Self::lengths(rect, levels);
+        budget.charge::<T>(h)?;
+        budget.charge::<T::Wide>(n)?;
+        budget.charge::<T::Wide>(extended)?;
+        Ok(Self::new(rect, levels))
+    }
+}
+
+fn inverse_1d_at<T: InverseSample>(data: &mut [T], i0: u32) {
+    let n = data.len() as u64;
+    let mut y = vec![T::Wide::default(); n as usize];
+    let mut x = vec![T::Wide::default(); (n + T::EXTENSION) as usize];
+    T::inverse_line(data, i0, &mut y, &mut x);
+}
+
+fn inverse_2d_at<T: InverseSample>(
+    data: &mut [T],
+    rect: Rect,
+    levels: u32,
+    scratch: &mut InverseScratch<T>,
+) {
     let stride = (rect.x1 - rect.x0) as usize;
+    let InverseScratch { col, y, x } = scratch;
     for k in (0..levels).rev() {
         let r = resolution_rect(rect, levels, levels - k);
-        transform_rows(data, stride, r, f);
-        transform_columns(data, stride, r, f);
+        transform_rows(data, stride, r, |line, i0| T::inverse_line(line, i0, y, x));
+        transform_columns(data, stride, r, col, |line, i0| {
+            T::inverse_line(line, i0, y, x)
+        });
     }
 }
 
@@ -198,9 +289,15 @@ pub fn dwt53_forward_2d_at(data: &mut [i32], rect: Rect, levels: u32) {
 
 /// 2D inverse 5/3 DWT (T.800 F.3.1 to F.3.5): the inverse of
 /// [`dwt53_forward_2d_at`]. Each level runs HOR_SR over the rows, then
-/// VER_SR over the columns, of the next finer resolution.
-pub fn dwt53_inverse_2d_at(data: &mut [i32], rect: Rect, levels: u32) {
-    inverse_2d_at(data, rect, levels, dwt53_inverse_1d_at);
+/// VER_SR over the columns, of the next finer resolution, working in
+/// `scratch`, made for `rect` and `levels`.
+pub fn dwt53_inverse_2d_at(
+    data: &mut [i32],
+    rect: Rect,
+    levels: u32,
+    scratch: &mut InverseScratch<i32>,
+) {
+    inverse_2d_at(data, rect, levels, scratch);
 }
 
 /// 2D forward 5/3 DWT of a `width` × `height` component whose origin is (0, 0).
@@ -210,7 +307,9 @@ pub fn dwt53_forward_2d(data: &mut [i32], width: usize, height: usize, levels: u
 
 /// 2D inverse 5/3 DWT of a `width` × `height` component whose origin is (0, 0).
 pub fn dwt53_inverse_2d(data: &mut [i32], width: usize, height: usize, levels: usize) {
-    dwt53_inverse_2d_at(data, origin_rect(width, height), levels as u32);
+    let rect = origin_rect(width, height);
+    let levels = levels as u32;
+    dwt53_inverse_2d_at(data, rect, levels, &mut InverseScratch::new(rect, levels));
 }
 
 fn origin_rect(width: usize, height: usize) -> Rect {
@@ -289,6 +388,10 @@ pub fn dwt97_forward_1d_at(data: &mut [f64], i0: u32) {
 /// indices `i0 .. i0 + data.len()`, given packed as `[low | high]`. The
 /// result is in absolute-index order.
 pub fn dwt97_inverse_1d_at(data: &mut [f64], i0: u32) {
+    inverse_1d_at(data, i0);
+}
+
+fn dwt97_inverse_line(data: &mut [f64], i0: u32, y: &mut [f64], x: &mut [f64]) {
     let n = data.len();
     if n == 0 {
         return;
@@ -302,21 +405,17 @@ pub fn dwt97_inverse_1d_at(data: &mut [f64], i0: u32) {
     }
 
     let ni = n as isize;
-    let y: Vec<f64> = interleave(data, i0);
-    let mut x: Vec<f64> = (-EXT_97..ni + EXT_97)
-        .map(|p| {
-            let v = y[mirror(p, n)];
-            if is_even_at(p, odd) {
-                K * v
-            } else {
-                v / K
-            }
-        })
-        .collect();
-    lift(&mut x, -3, ni + 3, true, odd, -DELTA);
-    lift(&mut x, -2, ni + 2, false, odd, -GAMMA);
-    lift(&mut x, -1, ni + 1, true, odd, -BETA);
-    lift(&mut x, 0, ni, false, odd, -ALPHA);
+    let y = &mut y[..n];
+    interleave(data, i0, y);
+    let x = &mut x[..n + 2 * EXT_97 as usize];
+    for (p, v) in (-EXT_97..ni + EXT_97).zip(x.iter_mut()) {
+        let s = y[mirror(p, n)];
+        *v = if is_even_at(p, odd) { K * s } else { s / K };
+    }
+    lift(x, -3, ni + 3, true, odd, -DELTA);
+    lift(x, -2, ni + 2, false, odd, -GAMMA);
+    lift(x, -1, ni + 1, true, odd, -BETA);
+    lift(x, 0, ni, false, odd, -ALPHA);
     data.copy_from_slice(&x[EXT_97 as usize..EXT_97 as usize + n]);
 }
 
@@ -338,9 +437,15 @@ pub fn dwt97_forward_2d_at(data: &mut [f64], rect: Rect, levels: u32) {
 
 /// 2D inverse 9/7 DWT (T.800 F.3.1 to F.3.5): the inverse of
 /// [`dwt97_forward_2d_at`]. Each level runs HOR_SR over the rows, then
-/// VER_SR over the columns, of the next finer resolution.
-pub fn dwt97_inverse_2d_at(data: &mut [f64], rect: Rect, levels: u32) {
-    inverse_2d_at(data, rect, levels, dwt97_inverse_1d_at);
+/// VER_SR over the columns, of the next finer resolution, working in
+/// `scratch`, made for `rect` and `levels`.
+pub fn dwt97_inverse_2d_at(
+    data: &mut [f64],
+    rect: Rect,
+    levels: u32,
+    scratch: &mut InverseScratch<f64>,
+) {
+    inverse_2d_at(data, rect, levels, scratch);
 }
 
 /// 2D forward 9/7 DWT of a `width` × `height` component whose origin is (0, 0).
@@ -350,7 +455,9 @@ pub fn dwt97_forward_2d(data: &mut [f64], width: usize, height: usize, levels: u
 
 /// 2D inverse 9/7 DWT of a `width` × `height` component whose origin is (0, 0).
 pub fn dwt97_inverse_2d(data: &mut [f64], width: usize, height: usize, levels: usize) {
-    dwt97_inverse_2d_at(data, origin_rect(width, height), levels as u32);
+    let rect = origin_rect(width, height);
+    let levels = levels as u32;
+    dwt97_inverse_2d_at(data, rect, levels, &mut InverseScratch::new(rect, levels));
 }
 
 #[cfg(test)]

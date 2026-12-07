@@ -18,6 +18,19 @@ fn error_display() {
 }
 
 #[test]
+fn a_limit_error_names_the_limit_and_the_bytes_needed() {
+    let msg = format!(
+        "{}",
+        Jp2Error::LimitExceeded {
+            limit: 1024,
+            needed: 4096
+        }
+    );
+    assert!(msg.contains("1024"), "{msg}");
+    assert!(msg.contains("4096"), "{msg}");
+}
+
+#[test]
 fn error_from_io() {
     let io_err = std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof");
     let jp2_err: Jp2Error = io_err.into();

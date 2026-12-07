@@ -19,15 +19,16 @@
 
 use std::collections::BTreeMap;
 
+use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
 use crate::marker::*;
 use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
-use crate::t1::CblkStyle;
+use crate::t1::{CblkStyle, T1};
 use crate::t2::PacketSyntax;
 use crate::tcd::{self, Quantization, Rect, TileCoding, TileComponent, DEFAULT_PRECINCT_EXP};
 use crate::types::ProgOrder;
-use crate::{Component, Image};
+use crate::{Component, Image, DEFAULT_LIMIT};
 
 /// J2K codestream header information (parsed from SIZ, COD, QCD and QCC).
 #[derive(Debug, Clone)]
@@ -42,11 +43,6 @@ pub struct J2kHeader {
 
 const MAX_PRECISION: u32 = 30;
 
-/// The most samples, summed over the components at full resolution, that a
-/// codestream may declare; a larger image is refused before anything is
-/// allocated for it.
-pub const MAX_SAMPLES: u64 = 1 << 28;
-
 /// Decode a J2K codestream.
 pub fn j2k_decode(data: &[u8]) -> Result<Image> {
     j2k_decode_with_reduce(data, 0)
@@ -59,9 +55,20 @@ pub fn j2k_decode(data: &[u8]) -> Result<Image> {
 ///
 /// # Errors
 /// `InvalidData` when `reduce` exceeds the decomposition levels of a tile;
-/// `UnsupportedFeature` when the components hold more than [`MAX_SAMPLES`]
-/// samples at full resolution.
+/// `LimitExceeded` when the decode would allocate more than
+/// [`DEFAULT_LIMIT`] bytes, counted as
+/// [`decode_with_limit`](crate::decode_with_limit) counts them.
 pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
+    j2k_decode_with_budget(data, reduce, &mut Budget::new(DEFAULT_LIMIT))
+}
+
+/// Decode a J2K codestream as [`j2k_decode_with_reduce`] does, charging to
+/// `budget` each buffer [`decode_with_limit`](crate::decode_with_limit)
+/// counts before allocating it.
+///
+/// # Errors
+/// As [`j2k_decode_with_reduce`], with `LimitExceeded` at `budget`'s limit.
+pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> Result<Image> {
     let mut reader = SliceReader::new(data);
     let (header, others, stop) = read_main_header(&mut reader)?;
     check_main_header(&header, &others)?;
@@ -72,16 +79,22 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     }
 
     let siz = &header.siz;
-    let (across, down) = tile_grid(siz);
-    let tiles = read_tile_parts(data, &mut reader, siz, across * down)?;
-    let mut main_coding: Option<TileCoding> = None;
-
     let image_rect = image_rect(siz);
-    let origins: Vec<Rect> = siz
-        .comps
-        .iter()
-        .map(|c| reduced(component_rect(image_rect, c), reduce))
-        .collect();
+    let origin = |c: &SizComp| reduced(component_rect(image_rect, c), reduce);
+    budget.charge::<i32>(siz.comps.iter().map(origin).fold(0u64, |sum, r| {
+        sum.saturating_add(u64::from(r.width()) * u64::from(r.height()))
+    }))?;
+    let num_comps = siz.comps.len() as u64;
+    budget.charge::<Rect>(num_comps)?;
+    budget.charge::<Vec<i32>>(num_comps)?;
+    budget.charge::<Component>(num_comps)?;
+    let origins: Vec<Rect> = siz.comps.iter().map(origin).collect();
+
+    let (across, down) = tile_grid(siz);
+    let tiles = read_tile_parts(data, &mut reader, siz, across * down, budget)?;
+    let mut main_coding: Option<TileCoding> = None;
+    let mut blocks = T1::new(0, 0);
+
     let mut samples: Vec<Vec<i32>> = origins
         .iter()
         .map(|r| vec![0; r.width() as usize * r.height() as usize])
@@ -89,6 +102,7 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 
     for (index, tile) in tiles.iter().enumerate() {
         let rect = tile_rect(siz, index as u32);
+        budget.charge::<TileComponent>(num_comps)?;
         let components: Vec<TileComponent> = siz
             .comps
             .iter()
@@ -111,7 +125,8 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
         let coding = if own {
             tile_own = tile_coding(
                 tile.cod.as_ref().unwrap_or(&header.cod),
-                &quantization_markers(&header, tile.qcd.as_ref(), &tile.qcc),
+                &quantization_markers(&header, tile.qcd.as_ref(), &tile.qcc, budget)?,
+                budget,
             )?;
             &tile_own
         } else {
@@ -119,11 +134,20 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
                 Some(coding) => coding,
                 None => main_coding.insert(tile_coding(
                     &header.cod,
-                    &quantization_markers(&header, None, &BTreeMap::new()),
+                    &quantization_markers(&header, None, &BTreeMap::new(), budget)?,
+                    budget,
                 )?),
             }
         };
-        let decoded = tcd::decode_tile(&tile.body, rect, &components, coding, reduce)?;
+        let decoded = tcd::decode_tile(
+            &tile.body,
+            rect,
+            &components,
+            coding,
+            reduce,
+            budget,
+            &mut blocks,
+        )?;
 
         for (((comp, origin), out), image) in components
             .iter()
@@ -223,8 +247,10 @@ fn quantization_markers<'a>(
     header: &'a J2kHeader,
     tile_qcd: Option<&'a QcdMarker>,
     tile_qcc: &'a BTreeMap<u16, QcdMarker>,
-) -> Vec<&'a QcdMarker> {
-    (0..header.siz.num_comps)
+    budget: &mut Budget,
+) -> Result<Vec<&'a QcdMarker>> {
+    budget.charge::<&QcdMarker>(u64::from(header.siz.num_comps))?;
+    Ok((0..header.siz.num_comps)
         .map(|i| {
             tile_qcc
                 .get(&i)
@@ -232,10 +258,10 @@ fn quantization_markers<'a>(
                 .or(header.qcc.get(&i))
                 .unwrap_or(&header.qcd)
         })
-        .collect()
+        .collect())
 }
 
-fn tile_coding(cod: &CodMarker, qcds: &[&QcdMarker]) -> Result<TileCoding> {
+fn tile_coding(cod: &CodMarker, qcds: &[&QcdMarker], budget: &mut Budget) -> Result<TileCoding> {
     let num_decomp = u32::from(cod.num_decomp);
     let precinct_exps = if cod.coding_style & 0x01 != 0 {
         cod.precinct_sizes
@@ -245,6 +271,15 @@ fn tile_coding(cod: &CodMarker, qcds: &[&QcdMarker]) -> Result<TileCoding> {
     } else {
         vec![(DEFAULT_PRECINCT_EXP, DEFAULT_PRECINCT_EXP); num_decomp as usize + 1]
     };
+    budget.charge::<Quantization>(qcds.len() as u64)?;
+    let mut quantization = Vec::with_capacity(qcds.len());
+    for qcd in qcds {
+        check_quantization(cod, qcd)?;
+        quantization.push(Quantization {
+            guard_bits: u32::from(qcd.quant_style >> 5),
+            step_sizes: step_sizes(qcd, num_decomp, budget)?,
+        });
+    }
     Ok(TileCoding {
         num_decomp,
         cblk_w_exp: u32::from(cod.cblk_width_exp) + 2,
@@ -261,32 +296,25 @@ fn tile_coding(cod: &CodMarker, qcds: &[&QcdMarker]) -> Result<TileCoding> {
         },
         reversible: cod.transform == 1,
         use_mct: cod.mct == 1,
-        quantization: qcds
-            .iter()
-            .map(|qcd| {
-                check_quantization(cod, qcd)?;
-                Ok(Quantization {
-                    guard_bits: u32::from(qcd.quant_style >> 5),
-                    step_sizes: step_sizes(qcd, num_decomp)?,
-                })
-            })
-            .collect::<Result<_>>()?,
+        quantization,
     })
 }
 
-fn step_sizes(qcd: &QcdMarker, num_decomp: u32) -> Result<Vec<StepSize>> {
+fn step_sizes(qcd: &QcdMarker, num_decomp: u32, budget: &mut Budget) -> Result<Vec<StepSize>> {
     let style = qcd.quant_style & 0x1F;
-    let bands = if style == 1 {
-        1
+    let bands = 1 + 3 * u64::from(num_decomp);
+    let signalled = qcd.stepsizes.len() as u64;
+    let (needed, built) = if style == 1 {
+        (1, bands)
     } else {
-        1 + 3 * num_decomp as usize
+        (bands, signalled)
     };
-    if qcd.stepsizes.len() < bands {
+    if signalled < needed {
         return Err(Jp2Error::InvalidData(format!(
-            "QCD: {} exponents for {bands} sub-bands",
-            qcd.stepsizes.len()
+            "QCD: {signalled} exponents for {needed} sub-bands"
         )));
     }
+    budget.charge::<StepSize>(built)?;
     match style {
         0 => Ok(qcd
             .stepsizes
@@ -452,26 +480,6 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
             )));
         }
     }
-    let image = image_rect(siz);
-    let samples = siz.comps.iter().try_fold(0u64, |sum, c| {
-        let r = component_rect(image, c);
-        sum.checked_add(u64::from(r.width()) * u64::from(r.height()))
-    });
-    match samples {
-        Some(samples) if samples <= MAX_SAMPLES => {}
-        Some(samples) => {
-            return Err(unsupported(format!(
-                "an image of {samples} samples; at most {MAX_SAMPLES} are decoded"
-            )))
-        }
-        None => {
-            return Err(unsupported(format!(
-                "an image of more than {} samples; at most {MAX_SAMPLES} are decoded",
-                u64::MAX
-            )))
-        }
-    }
-
     check_coding(&siz.comps, &header.cod)
 }
 
@@ -600,7 +608,9 @@ fn read_tile_parts(
     reader: &mut SliceReader,
     siz: &SizMarker,
     num_tiles: u32,
+    budget: &mut Budget,
 ) -> Result<Vec<TileData>> {
+    budget.charge::<TileData>(u64::from(num_tiles))?;
     let mut tiles: Vec<TileData> = (0..num_tiles)
         .map(|_| TileData {
             cod: None,

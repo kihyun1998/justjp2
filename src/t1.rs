@@ -4,6 +4,7 @@
 //! Implements significance propagation, magnitude refinement, and cleanup passes
 //! using MQ arithmetic coding, each pass in the stripe scan of Annex D.1.
 
+use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
 use crate::mqc::{MqcDecoder, MqcEncoder};
 
@@ -111,20 +112,67 @@ pub struct T1 {
     flags: Vec<CoeffFlags>,
     flags_stride: usize,
     vsc: bool,
+    order: Vec<(u32, u32)>,
 }
 
 impl T1 {
     pub fn new(w: u32, h: u32) -> Self {
-        let stride = (w + 2) as usize;
-        let flag_count = stride * (h + 2) as usize;
+        let (n, f) = Self::lengths(w, h);
+        let mut t1 = Self::with_capacity(n as usize, f as usize);
+        t1.resize(w, h);
+        t1
+    }
+
+    fn lengths(w: u32, h: u32) -> (u64, u64) {
+        (
+            u64::from(w) * u64::from(h),
+            (u64::from(w) + 2) * (u64::from(h) + 2),
+        )
+    }
+
+    fn with_capacity(n: usize, f: usize) -> Self {
         Self {
-            w,
-            h,
-            data: vec![0u32; (w * h) as usize],
-            flags: vec![CoeffFlags::default(); flag_count],
-            flags_stride: stride,
+            w: 0,
+            h: 0,
+            data: Vec::with_capacity(n),
+            flags: Vec::with_capacity(f),
+            flags_stride: 2,
             vsc: false,
+            order: Vec::with_capacity(n),
         }
+    }
+
+    fn resize(&mut self, w: u32, h: u32) {
+        let (n, f) = Self::lengths(w, h);
+        self.w = w;
+        self.h = h;
+        self.flags_stride = (w + 2) as usize;
+        self.data.clear();
+        self.data.resize(n as usize, 0);
+        self.flags.clear();
+        self.flags.resize(f as usize, CoeffFlags::default());
+    }
+
+    /// Makes this a cleared `w` × `h` code-block, reusing its buffers. Where
+    /// they are too small, they are reallocated, at the next power of two of
+    /// what the block needs and at least what they held, and charged to
+    /// `budget` before they are allocated.
+    ///
+    /// # Errors
+    /// `Jp2Error::LimitExceeded` when the larger buffers would pass the limit.
+    pub fn reset_for(&mut self, w: u32, h: u32, budget: &mut Budget) -> Result<()> {
+        let (n, f) = Self::lengths(w, h);
+        let (held_n, held_f) = (self.data.capacity() as u64, self.flags.capacity() as u64);
+        if n > held_n || f > held_f {
+            let n = n.next_power_of_two().max(held_n);
+            let f = f.next_power_of_two().max(held_f);
+            budget.charge::<u32>(n)?;
+            budget.charge::<CoeffFlags>(f)?;
+            budget.charge::<(u32, u32)>(n)?;
+            *self = Self::with_capacity(n as usize, f as usize);
+        }
+        self.resize(w, h);
+        Ok(())
     }
 
     // ── Data conversion ──
@@ -143,17 +191,7 @@ impl T1 {
 
     /// Extract data as signed integers.
     pub fn get_data_as_i32(&self) -> Vec<i32> {
-        self.data
-            .iter()
-            .map(|&v| {
-                let mag = (v & 0x7FFF_FFFF) as i32;
-                if v & (1 << 31) != 0 {
-                    -mag
-                } else {
-                    mag
-                }
-            })
-            .collect()
+        self.data.iter().map(|&v| to_signed(v)).collect()
     }
 
     // ── Bit-plane count ──
@@ -330,7 +368,13 @@ impl T1 {
     }
 
     fn stripe_order(&self) -> Vec<(u32, u32)> {
-        let mut order = Vec::with_capacity((self.w * self.h) as usize);
+        let mut order = Vec::new();
+        self.stripe_order_into(&mut order);
+        order
+    }
+
+    fn stripe_order_into(&self, order: &mut Vec<(u32, u32)>) {
+        order.clear();
         for y0 in (0..self.h).step_by(4) {
             let y1 = (y0 + 4).min(self.h);
             for x in 0..self.w {
@@ -339,7 +383,6 @@ impl T1 {
                 }
             }
         }
-        order
     }
 
     // ── Encode ──
@@ -514,7 +557,8 @@ impl T1 {
         let mut mqc = MqcDecoder::new(first);
         Self::init_mqc_contexts_dec(&mut mqc);
 
-        let order = self.stripe_order();
+        let mut order = std::mem::take(&mut self.order);
+        self.stripe_order_into(&mut order);
         let mut passtype: u8 = 2;
         let mut bpno = roishift + numbps - 1;
 
@@ -559,6 +603,7 @@ impl T1 {
                 bpno -= 1;
             }
         }
+        self.order = order;
         Ok(())
     }
 
@@ -841,6 +886,16 @@ impl T1 {
     }
 }
 
+/// A coefficient in sign-magnitude form (bit 31 the sign) as an `i32`.
+pub fn to_signed(v: u32) -> i32 {
+    let mag = (v & 0x7FFF_FFFF) as i32;
+    if v & (1 << 31) != 0 {
+        -mag
+    } else {
+        mag
+    }
+}
+
 fn zc_ctx_hv(h: u32, v: u32, d: u32) -> usize {
     match (h, v, d) {
         (2, _, _) => 8,
@@ -880,7 +935,8 @@ mod tests {
     #[test]
     fn stripe_order_is_four_rows_column_by_column() {
         let t = T1::new(3, 6);
-        let order = t.stripe_order();
+        let mut order = Vec::new();
+        t.stripe_order_into(&mut order);
         assert_eq!(
             order,
             [

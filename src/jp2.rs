@@ -14,10 +14,11 @@ pub fn jp2_decode(data: &[u8]) -> Result<Image> {
 }
 
 /// Decode a JP2 file at a reduced resolution: its codestream, decoded as
-/// [`j2k::j2k_decode_with_reduce`] decodes it.
+/// [`j2k::j2k_decode_with_reduce`] decodes it, under
+/// [`DEFAULT_LIMIT`](crate::DEFAULT_LIMIT).
 ///
 /// # Errors
-/// `InvalidData` when `reduce` exceeds the decomposition levels of a tile.
+/// As [`j2k::j2k_decode_with_reduce`].
 pub fn jp2_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     j2k::j2k_decode_with_reduce(jp2_codestream(data)?, reduce)
 }

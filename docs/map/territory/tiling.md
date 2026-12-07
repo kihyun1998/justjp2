@@ -18,7 +18,7 @@ Read from the source and run, 2026-12-02; image offsets and sub-sampling with #6
 - Input bound: a zero tile size is `InvalidData`.
 
 ## Code
-- `src/j2k.rs — j2k_decode_with_reduce` (the placement), `tile_grid`, `tile_rect`, `component_rect`, `reduced`, `tile_coding`, `read_tile_parts`, `check_main_header` (the grid count)
+- `src/j2k.rs — j2k_decode_with_budget` (the placement), `tile_grid`, `tile_rect`, `component_rect`, `reduced`, `tile_coding`, `read_tile_parts`, `check_main_header` (the grid count)
 - Tests: `tests/phase9_j2k.rs — a_tile_without_a_tile_part_is_invalid`, `more_tiles_than_a_tile_index_names_are_invalid`, `a_first_tile_that_ends_before_the_image_offset_is_invalid`; `tests/reference_fixtures.rs — sub_sampled_components_with_offsets_in_every_position_order`, `image_and_tile_offsets`, `reduced_sub_sampled_and_offset_components`
 
 ## Reference behaviour

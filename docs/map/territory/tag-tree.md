@@ -8,11 +8,11 @@ The tag tree: a quad-tree of minima used in standard packet headers to code, per
 
 ## Design model
 Read from the source and checked against T.800 (11/2015 edition) B.10.2, 2026-12-02. [packet-coding](packet-coding.md) holds two per precinct band.
-- `TgtTree::create(w, h)` allocates levels by halving with a ceiling until 1×1, all nodes in one `Vec` with a per-level start index; a zero dimension is taken as one.
+- `TgtTree::create(w, h)` allocates levels by halving with a ceiling until 1×1, all nodes in one `Vec` with a per-level start index; a zero dimension is taken as one. `TgtTree::heap_bytes(w, h)` is what `create` allocates, both from the one level walk; `t2::PrecinctBand::new` charges it to the decode's limit (see [allocation-limit](allocation-limit.md)).
 - Each node holds `value`, `low` (the lower bound known so far) and `known`.
 - `decode(bio, h, v, threshold)` walks root to leaf, reading only the bits needed to tell whether the leaf is below `threshold`, and resumes from what earlier calls learned. It returns `Some(value)` when the leaf is below the threshold and `None` when it is known only to be at least that.
 - `setvalue` and `encode` write a tree; nothing calls them now. `reset` clears `low` and `known`.
-- Input bound: the leaf grid size comes from the caller.
+- Input bound: the leaf grid size comes from the caller, who charges the tree first.
 
 ## Code
 - `src/tgt.rs — TgtTree`, `TgtNode`

@@ -282,7 +282,7 @@ fn dwt53_2d_forward_inverse_at_odd_origins() {
         let mut data = original.clone();
         dwt53_forward_2d_at(&mut data, rect, 3);
         assert_ne!(data, original);
-        dwt53_inverse_2d_at(&mut data, rect, 3);
+        dwt53_inverse_2d_at(&mut data, rect, 3, &mut InverseScratch::new(rect, 3));
         assert_eq!(data, original, "origin ({x0}, {y0})");
     }
 }
@@ -408,7 +408,7 @@ fn dwt97_2d_at_odd_origins() {
             .collect();
         let mut data = original.clone();
         dwt97_forward_2d_at(&mut data, rect, 3);
-        dwt97_inverse_2d_at(&mut data, rect, 3);
+        dwt97_inverse_2d_at(&mut data, rect, 3, &mut InverseScratch::new(rect, 3));
         let label = format!("origin ({x0}, {y0})");
         assert_close(&data, &original, 1e-9, &label);
 
@@ -419,7 +419,7 @@ fn dwt97_2d_at_odd_origins() {
                 data[(y * w + x) as usize] = -3.5;
             }
         }
-        dwt97_inverse_2d_at(&mut data, rect, 3);
+        dwt97_inverse_2d_at(&mut data, rect, 3, &mut InverseScratch::new(rect, 3));
         assert_close(&data, &vec![-3.5; (w * h) as usize], 1e-9, &label);
     }
 }

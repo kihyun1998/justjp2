@@ -9,7 +9,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.2.0] - not yet published
 
+### Added
+
+- An allocation limit for one decode. `decode_with_limit` and
+  `decode_with_reduce_and_limit` take a limit in bytes and return
+  `Jp2Error::LimitExceeded { limit, needed }` before an allocation would
+  pass it. The limit counts every buffer whose size the headers set (the
+  image's and each tile-component's sample buffers, the wavelet transform's
+  working buffers, the list of tiles, the records of components,
+  resolutions, sub-bands, quantization steps, precincts and code-blocks, the
+  tag trees, each tile's list of packets and the block decoder's workspace),
+  each when it is allocated and not given back when it is freed; it does not
+  count the input and what grows with the input's length. `decode` and
+  `decode_with_reduce` use `DEFAULT_LIMIT`, 2^33 bytes, which takes an image
+  of 2^28 samples irreversibly coded with 4×4 code-blocks, more at larger
+  code-blocks and fewer where precincts cut code-blocks smaller.
+- `budget::Budget`, which counts the bytes of one decode, and
+  `j2k::j2k_decode_with_budget`, which decodes against one.
+
 ### Changed
+
+- `Jp2Error` is `#[non_exhaustive]`: a `match` on it outside this crate
+  needs a wildcard arm.
 
 - `decode` reads standard JPEG 2000 Part 1 codestreams: the tile body is read
   as T.800 packets (tag trees, `Lblock` lengths, the pass-count code of
@@ -101,9 +122,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `j2k::j2k_decode`, `j2k::j2k_decode_with_reduce`, `jp2::jp2_decode` and
   `jp2::jp2_decode_with_reduce` return an `Image`; `tcd::TcdComponent` is
   removed.
-- An image whose components hold more than `j2k::MAX_SAMPLES` (2^28)
-  samples at full resolution is refused with
-  `Jp2Error::UnsupportedFeature` before anything is allocated for it.
+- `tcd::decode_tile` and `pi::packet_order` take a `&mut budget::Budget`,
+  `t2::PrecinctBand::new` takes one and returns a `Result`, and
+  `pi::packet_order` returns a `Result`; `tgt::TgtTree::heap_bytes` gives
+  the bytes a tag tree allocates.
+- `tcd::decode_tile` also takes the block decoder's workspace, a
+  `&mut t1::T1` kept for the whole decode; `t1::T1::reset_for` makes it the
+  next code-block, reallocating and charging a `Budget` only when the
+  code-block does not fit, and `t1::to_signed` converts one decoded
+  coefficient.
+- `dwt::dwt53_inverse_2d_at` and `dwt::dwt97_inverse_2d_at` take a
+  `&mut dwt::InverseScratch`, the transform's working buffers, which
+  `InverseScratch::charged` charges to a `Budget` and `InverseScratch::new`
+  allocates uncounted; `dwt::InverseSample` names the sample types it
+  holds.
 - `Jp2Error::InvalidData` answers what T.800 does not allow and was used
   unchecked before: a first tile that ends before the image offset (B-4),
   more than 16 384 components, the colour transform over first three
