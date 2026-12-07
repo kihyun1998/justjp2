@@ -8,7 +8,7 @@ What is published as the `justjp2` crate and what it says about itself: the mani
 
 ## Design model
 Read from the files named under *Code*.
-- `Cargo.toml`: version 0.2.0 (maintainer, 2026-12-07: breaking, so 0.2.0 and not 0.1.2; not yet published or tagged, the changelog's date is written when `v0.2.0` is pushed), edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests (maintainer, 2026-12-07: they read fixtures that were never packaged); they run in the repository and in CI.
+- `Cargo.toml`: version 0.2.0 (maintainer, 2026-12-07: breaking, so 0.2.0 and not 0.1.2; tagged `v0.2.0` at a0fc206 and published by the release workflow on 2026-12-07), edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests (maintainer, 2026-12-07: they read fixtures that were never packaged); they run in the repository and in CI.
 - Every module is `pub mod` in `lib.rs`, so each internal function and struct is public API under semantic versioning.
 - The changelog follows Keep a Changelog and links compare URLs for `v0.1.0` and `v0.1.1`; the local repository has no tags (`git tag`, 2026-12-02).
 - Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT`, and `LICENSE.md` stating the dual licence.

@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] - not yet published
+## [0.2.0] - 2026-12-07
 
 ### Added
 
@@ -206,6 +206,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Compatibility**: Verified header parsing of openjpeg-generated files
 
 [Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/kihyun1998/justjp2/compare/v0.1.1...v0.2.0
+[0.2.0]: https://github.com/kihyun1998/justjp2/tree/v0.2.0
 [0.1.1]: https://github.com/kihyun1998/justjp2/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kihyun1998/justjp2/releases/tag/v0.1.0
