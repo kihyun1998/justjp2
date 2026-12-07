@@ -2,12 +2,11 @@
 ///
 /// 코드블록의 inclusion / zero-bitplane 정보를 계층적으로 인코딩/디코딩하는 트리.
 /// 리프 노드에서 루트까지 ceil 기반으로 부모 노드를 생성한다.
-
 use crate::bio::{BioReader, BioWriter};
 use crate::error::Result;
 
 /// 태그 트리 노드
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct TgtNode {
     /// 노드의 값
     pub value: i32,
@@ -15,16 +14,6 @@ pub struct TgtNode {
     pub low: i32,
     /// 값이 확정되었는지 여부
     pub known: bool,
-}
-
-impl Default for TgtNode {
-    fn default() -> Self {
-        Self {
-            value: 0,
-            low: 0,
-            known: false,
-        }
-    }
 }
 
 /// 태그 트리
@@ -56,8 +45,8 @@ impl TgtTree {
             if w == 1 && h == 1 {
                 break;
             }
-            w = (w + 1) / 2;
-            h = (h + 1) / 2;
+            w = w.div_ceil(2);
+            h = h.div_ceil(2);
         }
 
         let nodes = vec![TgtNode::default(); total_nodes];

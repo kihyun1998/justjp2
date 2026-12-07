@@ -1,8 +1,8 @@
-/// SIMD-optimized operations for DWT and MCT.
-///
-/// Provides batch-processing variants of core transform operations that
-/// are structured for better auto-vectorization and cache utilization.
-/// Falls back to scalar code on unsupported platforms.
+//! SIMD-optimized operations for DWT and MCT.
+//!
+//! Provides batch-processing variants of core transform operations that
+//! are structured for better auto-vectorization and cache utilization.
+//! Falls back to scalar code on unsupported platforms.
 
 /// Check if SSE2 is available at runtime.
 ///

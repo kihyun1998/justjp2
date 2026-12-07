@@ -1,10 +1,10 @@
-use crate::t1::Orient;
+//! Phase 6: Quantization
+//!
+//! Implements JPEG 2000 scalar quantization as specified in ITU-T T.800.
+//! Provides step size encoding/decoding, forward/inverse quantization,
+//! DWT norm tables, and step size calculation for all subbands.
 
-/// Phase 6: Quantization
-///
-/// Implements JPEG 2000 scalar quantization as specified in ITU-T T.800.
-/// Provides step size encoding/decoding, forward/inverse quantization,
-/// DWT norm tables, and step size calculation for all subbands.
+use crate::t1::Orient;
 
 /// Quantization step size (exponent + mantissa representation)
 /// As stored in QCD/QCC marker segments.
@@ -78,19 +78,35 @@ pub fn derive_step_sizes(ll: StepSize, num_decomp: u32) -> Option<Vec<StepSize>>
 /// DWT 5/3 norms: [orient][level]
 /// orient: 0=LL, 1=HL, 2=LH, 3=HH
 static DWT_NORMS: [[f64; 10]; 4] = [
-    [1.000, 1.500, 2.750, 5.375, 10.68, 21.34, 42.67, 85.33, 170.7, 341.3],
-    [1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9, 0.0],
-    [1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9, 0.0],
-    [0.7186, 0.9218, 1.586, 3.043, 6.019, 12.01, 24.00, 47.97, 95.93, 0.0],
+    [
+        1.000, 1.500, 2.750, 5.375, 10.68, 21.34, 42.67, 85.33, 170.7, 341.3,
+    ],
+    [
+        1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9, 0.0,
+    ],
+    [
+        1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9, 0.0,
+    ],
+    [
+        0.7186, 0.9218, 1.586, 3.043, 6.019, 12.01, 24.00, 47.97, 95.93, 0.0,
+    ],
 ];
 
 /// DWT 9/7 norms: [orient][level]
 /// orient: 0=LL, 1=HL, 2=LH, 3=HH
 static DWT_NORMS_REAL: [[f64; 10]; 4] = [
-    [1.000, 1.965, 4.177, 8.403, 16.90, 33.84, 67.69, 135.3, 270.6, 540.9],
-    [2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0, 0.0],
-    [2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0, 0.0],
-    [2.080, 3.865, 8.307, 17.18, 34.71, 69.59, 139.3, 278.6, 557.2, 0.0],
+    [
+        1.000, 1.965, 4.177, 8.403, 16.90, 33.84, 67.69, 135.3, 270.6, 540.9,
+    ],
+    [
+        2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0, 0.0,
+    ],
+    [
+        2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0, 0.0,
+    ],
+    [
+        2.080, 3.865, 8.307, 17.18, 34.71, 69.59, 139.3, 278.6, 557.2, 0.0,
+    ],
 ];
 
 /// MCT norms (reversible)
@@ -241,9 +257,7 @@ pub fn calc_stepsizes(num_res: u32, prec: u32, is_reversible: bool) -> Vec<StepS
         // Gain depends on wavelet type:
         // For 9/7 (irreversible, qmfbid=0): gain = 0 for all
         // For 5/3 (reversible, qmfbid=1): gain = 0 for LL, 1 for HL/LH, 2 for HH
-        let gain: u32 = if !is_reversible {
-            0
-        } else if orient == 0 {
+        let gain: u32 = if !is_reversible || orient == 0 {
             0
         } else if orient == 1 || orient == 2 {
             1
@@ -263,10 +277,7 @@ pub fn calc_stepsizes(num_res: u32, prec: u32, is_reversible: bool) -> Vec<StepS
             (1u32 << gain) as f64 / norm
         };
 
-        let encoded = encode_stepsize(
-            (raw_stepsize * 8192.0).floor() as i32,
-            (prec + gain) as i32,
-        );
+        let encoded = encode_stepsize((raw_stepsize * 8192.0).floor() as i32, (prec + gain) as i32);
         stepsizes.push(encoded);
     }
 

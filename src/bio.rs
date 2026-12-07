@@ -2,7 +2,6 @@
 ///
 /// JPEG 2000의 bit-stuffing 규칙:
 /// 0xFF 바이트 뒤에는 최상위 비트를 0으로 강제 (stuff bit)
-
 use crate::error::{Jp2Error, Result};
 
 // ── BioWriter ──

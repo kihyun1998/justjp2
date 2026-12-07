@@ -64,10 +64,7 @@ fn dwt97_encode_decode_8() {
     dwt97_forward_1d(&mut data);
     dwt97_inverse_1d(&mut data);
     for (a, b) in data.iter().zip(original.iter()) {
-        assert!(
-            (a - b).abs() < 1e-10,
-            "mismatch: got {a}, expected {b}"
-        );
+        assert!((a - b).abs() < 1e-10, "mismatch: got {a}, expected {b}");
     }
 }
 
@@ -78,10 +75,7 @@ fn dwt97_encode_decode_odd() {
     dwt97_forward_1d(&mut data);
     dwt97_inverse_1d(&mut data);
     for (a, b) in data.iter().zip(original.iter()) {
-        assert!(
-            (a - b).abs() < 1e-10,
-            "mismatch: got {a}, expected {b}"
-        );
+        assert!((a - b).abs() < 1e-10, "mismatch: got {a}, expected {b}");
     }
 }
 

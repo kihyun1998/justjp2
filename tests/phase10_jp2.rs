@@ -1,5 +1,4 @@
 /// Phase 10: JP2 File Format tests
-
 use justjp2::jp2_box::*;
 use justjp2::stream::{SliceReader, VecWriter};
 
@@ -9,8 +8,8 @@ use justjp2::stream::{SliceReader, VecWriter};
 fn read_signature_box() {
     // Build a JP signature box: length=12, type=JP, data=signature
     let mut w = VecWriter::new();
-    w.write_u32_be(12);          // LBox = 12
-    w.write_u32_be(JP2_JP);      // TBox
+    w.write_u32_be(12); // LBox = 12
+    w.write_u32_be(JP2_JP); // TBox
     w.write_u32_be(JP2_SIGNATURE); // content
 
     let data = w.into_vec();
@@ -31,9 +30,9 @@ fn read_ftyp_box() {
     // FTYP box: header(8) + brand(4) + MinVer(4) + CL(4) = 20
     w.write_u32_be(20);
     w.write_u32_be(JP2_FTYP);
-    w.write_u32_be(JP2_BRAND);   // brand
-    w.write_u32_be(0);            // MinVersion
-    w.write_u32_be(JP2_BRAND);   // compatibility
+    w.write_u32_be(JP2_BRAND); // brand
+    w.write_u32_be(0); // MinVersion
+    w.write_u32_be(JP2_BRAND); // compatibility
 
     let data = w.into_vec();
     let mut reader = SliceReader::new(&data);
@@ -134,26 +133,32 @@ fn nested_jp2h_box() {
 
     // IHDR sub-box
     write_box_header(&mut inner, JP2_IHDR, 14);
-    write_ihdr(&mut inner, &IhdrBox {
-        height: 100,
-        width: 200,
-        num_comps: 1,
-        bpc: 7,
-        compression: 7,
-        unk_colorspace: 0,
-        ipr: 0,
-    });
+    write_ihdr(
+        &mut inner,
+        &IhdrBox {
+            height: 100,
+            width: 200,
+            num_comps: 1,
+            bpc: 7,
+            compression: 7,
+            unk_colorspace: 0,
+            ipr: 0,
+        },
+    );
 
     // COLR sub-box
     let colr_payload = 7u64;
     write_box_header(&mut inner, JP2_COLR, colr_payload);
-    write_colr(&mut inner, &ColrBox {
-        method: 1,
-        precedence: 0,
-        approx: 0,
-        enum_cs: Some(CS_GRAYSCALE),
-        icc_profile: None,
-    });
+    write_colr(
+        &mut inner,
+        &ColrBox {
+            method: 1,
+            precedence: 0,
+            approx: 0,
+            enum_cs: Some(CS_GRAYSCALE),
+            icc_profile: None,
+        },
+    );
 
     let inner_data = inner.into_vec();
 

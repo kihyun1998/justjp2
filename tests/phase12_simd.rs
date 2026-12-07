@@ -1,5 +1,4 @@
 /// Phase 12.4: SIMD optimization tests
-
 use justjp2::mct;
 use justjp2::simd;
 

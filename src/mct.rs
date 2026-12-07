@@ -1,7 +1,7 @@
-/// Multi-Component Transform for JPEG 2000
-///
-/// Implements both the Reversible Color Transform (RCT) for lossless coding
-/// and the Irreversible Color Transform (ICT) for lossy coding.
+//! Multi-Component Transform for JPEG 2000
+//!
+//! Implements both the Reversible Color Transform (RCT) for lossless coding
+//! and the Irreversible Color Transform (ICT) for lossy coding.
 
 /// Forward Reversible Color Transform (RCT).
 ///

@@ -122,9 +122,21 @@ fn write_read_siz_roundtrip() {
         tile_y_offset: 0,
         num_comps: 3,
         comps: vec![
-            SizComp { precision: 7, dx: 1, dy: 1 },
-            SizComp { precision: 7, dx: 1, dy: 1 },
-            SizComp { precision: 7, dx: 1, dy: 1 },
+            SizComp {
+                precision: 7,
+                dx: 1,
+                dy: 1,
+            },
+            SizComp {
+                precision: 7,
+                dx: 1,
+                dy: 1,
+            },
+            SizComp {
+                precision: 7,
+                dx: 1,
+                dy: 1,
+            },
         ],
     };
 
@@ -231,12 +243,20 @@ fn marker_segment_length() {
     let mut writer = VecWriter::new();
     let siz = SizMarker {
         profile: 0,
-        width: 64, height: 64,
-        x_offset: 0, y_offset: 0,
-        tile_width: 64, tile_height: 64,
-        tile_x_offset: 0, tile_y_offset: 0,
+        width: 64,
+        height: 64,
+        x_offset: 0,
+        y_offset: 0,
+        tile_width: 64,
+        tile_height: 64,
+        tile_x_offset: 0,
+        tile_y_offset: 0,
         num_comps: 1,
-        comps: vec![SizComp { precision: 7, dx: 1, dy: 1 }], // 8-bit unsigned
+        comps: vec![SizComp {
+            precision: 7,
+            dx: 1,
+            dy: 1,
+        }], // 8-bit unsigned
     };
     write_siz(&mut writer, &siz);
     let data = writer.into_vec();

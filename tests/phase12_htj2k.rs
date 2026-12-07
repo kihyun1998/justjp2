@@ -1,5 +1,4 @@
 /// Phase 12.1: HTJ2K foundation tests
-
 use justjp2::htj2k::{self, CapMarker};
 use justjp2::stream::{SliceReader, VecWriter};
 
@@ -82,8 +81,5 @@ fn ht_decode_returns_error() {
     let data = vec![0u8; 64];
     let result = htj2k::ht_decode_cblk(&data, 8, 8, 1);
     assert!(result.is_err());
-    assert_eq!(
-        result.unwrap_err(),
-        "HTJ2K decoding not yet implemented"
-    );
+    assert_eq!(result.unwrap_err(), "HTJ2K decoding not yet implemented");
 }

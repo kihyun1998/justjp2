@@ -1,5 +1,4 @@
 /// 바이트 스트림 I/O — Big-endian 읽기/쓰기 및 추상 스트림
-
 use crate::error::{Jp2Error, Result};
 
 // ── 바이트 읽기 (Big-endian) ──

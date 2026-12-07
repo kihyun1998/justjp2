@@ -1,6 +1,5 @@
 /// HTJ2K (JPEG 2000 Part 15) foundation module.
 /// Implements the basic HT block decoder structure and CAP marker support.
-
 use crate::error::{Jp2Error, Result};
 use crate::stream::{SliceReader, VecWriter};
 

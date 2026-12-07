@@ -29,7 +29,6 @@ Read from `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 - [reference-comparison](reference-comparison.md) — the `test` job runs the fixture comparisons, so a green one says the single-tile reversible fixtures decode to OpenJPEG's output and the irreversible ones to within its bound.
 
 ## Known holes / open
-- The workflow has never passed. Both runs on record (2026-03-20, the latest at `c407601`) failed in `fmt` and `clippy`; `check` and all six `test` jobs succeeded (`gh run list`, `gh run view`, 2026-12-02).
-- Locally at `c407601` with rustc 1.91.1 (2026-12-02): `cargo fmt --check` reports 90 diffs and `cargo clippy -- -D warnings` stops with 57 errors.
+- Until 2026-12-07 the workflow had never passed: every run failed in `fmt` and `clippy`, while `check` and the six `test` jobs passed (the last such run at `c7a2c05`). The crate was formatted and its 19 clippy errors fixed then (maintainer, 2026-12-07); locally `cargo fmt --all -- --check` and `cargo clippy --all-features -- -D warnings` pass, and the tests pass on stable and on 1.80.0. Only the library is linted: the job passes no `--all-targets`.
 - Nothing runs the tests from the packaged crate; `cargo publish` in the release job only builds it. `cargo publish --dry-run` at `a66b3c1` packaged 91 files and built them (2026-12-02).
 - The release workflow has not run yet. Whether the trusted publisher entry exists on crates.io is not visible from the repository.

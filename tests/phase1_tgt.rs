@@ -114,12 +114,7 @@ fn encode_threshold() {
 #[test]
 fn multi_leaf_encode_decode() {
     let mut enc_tree = TgtTree::create(4, 4);
-    let values = [
-        [3, 1, 4, 1],
-        [5, 9, 2, 6],
-        [5, 3, 5, 8],
-        [9, 7, 9, 3],
-    ];
+    let values = [[3, 1, 4, 1], [5, 9, 2, 6], [5, 3, 5, 8], [9, 7, 9, 3]];
 
     for v in 0..4u32 {
         for h in 0..4u32 {

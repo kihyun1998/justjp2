@@ -79,7 +79,7 @@ fn inalign_skips_padding() {
     let mut r = BioReader::new(&data);
     r.read(3).unwrap(); // 101 읽기
     r.inalign().unwrap(); // 남은 비트 버림
-    // 다음 바이트부터 읽어야 함
+                          // 다음 바이트부터 읽어야 함
     assert_eq!(r.read(8).unwrap(), 0x42);
 }
 
@@ -128,13 +128,7 @@ fn empty_stream() {
 
 #[test]
 fn multi_byte_roundtrip() {
-    let values: Vec<(u32, u32)> = vec![
-        (0x1F, 5),
-        (0x00, 3),
-        (0xAB, 8),
-        (0x07, 3),
-        (0xFFFF, 16),
-    ];
+    let values: Vec<(u32, u32)> = vec![(0x1F, 5), (0x00, 3), (0xAB, 8), (0x07, 3), (0xFFFF, 16)];
 
     let mut w = BioWriter::new();
     for &(val, bits) in &values {

@@ -67,7 +67,7 @@ fn stepsize_encode_decode() {
     // Test various exponent/mantissa combinations
     let test_cases = [
         (0u8, 0u16),
-        (31, 2047),       // max values
+        (31, 2047), // max values
         (15, 1024),
         (8, 256),
         (1, 1),

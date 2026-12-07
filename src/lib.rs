@@ -14,8 +14,8 @@ pub mod simd;
 pub mod stream;
 pub mod t1;
 pub mod t2;
-pub mod tgt;
 pub mod tcd;
+pub mod tgt;
 pub mod types;
 
 // ── Phase 11: Public API ──

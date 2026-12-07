@@ -1,22 +1,21 @@
 /// Phase 10: JP2 Box Parser
 ///
 /// JP2 wraps a J2K codestream in a box-based file format (ISO 15444-1 Annex I).
-
 use crate::error::{Jp2Error, Result};
 use crate::stream::{SliceReader, VecWriter};
 
 // ── Box type constants (4-byte big-endian) ──
 
-pub const JP2_JP: u32   = 0x6A502020;  // JPEG 2000 signature
-pub const JP2_FTYP: u32 = 0x66747970;  // File type
-pub const JP2_JP2H: u32 = 0x6A703268;  // JP2 header (super box)
-pub const JP2_IHDR: u32 = 0x69686472;  // Image header
-pub const JP2_COLR: u32 = 0x636F6C72;  // Color specification
-pub const JP2_JP2C: u32 = 0x6A703263;  // Contiguous codestream
-pub const JP2_PCLR: u32 = 0x70636C72;  // Palette
-pub const JP2_CMAP: u32 = 0x636D6170;  // Component mapping
-pub const JP2_CDEF: u32 = 0x63646566;  // Channel definition
-pub const JP2_RES: u32  = 0x72657320;  // Resolution (super box)
+pub const JP2_JP: u32 = 0x6A502020; // JPEG 2000 signature
+pub const JP2_FTYP: u32 = 0x66747970; // File type
+pub const JP2_JP2H: u32 = 0x6A703268; // JP2 header (super box)
+pub const JP2_IHDR: u32 = 0x69686472; // Image header
+pub const JP2_COLR: u32 = 0x636F6C72; // Color specification
+pub const JP2_JP2C: u32 = 0x6A703263; // Contiguous codestream
+pub const JP2_PCLR: u32 = 0x70636C72; // Palette
+pub const JP2_CMAP: u32 = 0x636D6170; // Component mapping
+pub const JP2_CDEF: u32 = 0x63646566; // Channel definition
+pub const JP2_RES: u32 = 0x72657320; // Resolution (super box)
 
 /// JP2 signature magic value (content of the JP box)
 pub const JP2_SIGNATURE: u32 = 0x0D0A870A;

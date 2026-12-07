@@ -8,7 +8,10 @@ fn error_display() {
     let e = Jp2Error::InvalidData("bad header".into());
     assert!(format!("{e}").contains("bad header"));
 
-    let e = Jp2Error::BufferTooSmall { need: 100, have: 10 };
+    let e = Jp2Error::BufferTooSmall {
+        need: 100,
+        have: 10,
+    };
     let msg = format!("{e}");
     assert!(msg.contains("100"));
     assert!(msg.contains("10"));

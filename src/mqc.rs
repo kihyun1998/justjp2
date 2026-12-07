@@ -1,7 +1,6 @@
 /// MQ 산술 코더 (ITU-T T.800 Annex C)
 ///
 /// 컨텍스트 기반 이진 산술 코딩. JPEG 2000 Tier-1 (EBCOT)의 핵심.
-
 use crate::types::MQC_NUMCTXS;
 
 // ── 상태 테이블 (47개 상태) ──
@@ -21,66 +20,295 @@ pub struct MqcState {
 
 /// ITU-T T.800 Table D.2 — 47개 확률 상태
 pub static MQC_STATES: [MqcState; 47] = [
-    MqcState { qe: 0x5601, nmps:  1, nlps:  1, switch: true  }, //  0
-    MqcState { qe: 0x3401, nmps:  2, nlps:  6, switch: false }, //  1
-    MqcState { qe: 0x1801, nmps:  3, nlps:  9, switch: false }, //  2
-    MqcState { qe: 0x0ac1, nmps:  4, nlps: 12, switch: false }, //  3
-    MqcState { qe: 0x0521, nmps:  5, nlps: 29, switch: false }, //  4
-    MqcState { qe: 0x0221, nmps: 38, nlps: 33, switch: false }, //  5
-    MqcState { qe: 0x5601, nmps:  7, nlps:  6, switch: true  }, //  6
-    MqcState { qe: 0x5401, nmps:  8, nlps: 14, switch: false }, //  7
-    MqcState { qe: 0x4801, nmps:  9, nlps: 14, switch: false }, //  8
-    MqcState { qe: 0x3801, nmps: 10, nlps: 14, switch: false }, //  9
-    MqcState { qe: 0x3001, nmps: 11, nlps: 17, switch: false }, // 10
-    MqcState { qe: 0x2401, nmps: 12, nlps: 18, switch: false }, // 11
-    MqcState { qe: 0x1c01, nmps: 13, nlps: 20, switch: false }, // 12
-    MqcState { qe: 0x1601, nmps: 29, nlps: 21, switch: false }, // 13
-    MqcState { qe: 0x5601, nmps: 15, nlps: 14, switch: true  }, // 14
-    MqcState { qe: 0x5401, nmps: 16, nlps: 14, switch: false }, // 15
-    MqcState { qe: 0x5101, nmps: 17, nlps: 15, switch: false }, // 16
-    MqcState { qe: 0x4801, nmps: 18, nlps: 16, switch: false }, // 17
-    MqcState { qe: 0x3801, nmps: 19, nlps: 17, switch: false }, // 18
-    MqcState { qe: 0x3401, nmps: 20, nlps: 18, switch: false }, // 19
-    MqcState { qe: 0x3001, nmps: 21, nlps: 19, switch: false }, // 20
-    MqcState { qe: 0x2801, nmps: 22, nlps: 19, switch: false }, // 21
-    MqcState { qe: 0x2401, nmps: 23, nlps: 20, switch: false }, // 22
-    MqcState { qe: 0x2201, nmps: 24, nlps: 21, switch: false }, // 23
-    MqcState { qe: 0x1c01, nmps: 25, nlps: 22, switch: false }, // 24
-    MqcState { qe: 0x1801, nmps: 26, nlps: 23, switch: false }, // 25
-    MqcState { qe: 0x1601, nmps: 27, nlps: 24, switch: false }, // 26
-    MqcState { qe: 0x1401, nmps: 28, nlps: 25, switch: false }, // 27
-    MqcState { qe: 0x1201, nmps: 29, nlps: 26, switch: false }, // 28
-    MqcState { qe: 0x1101, nmps: 30, nlps: 27, switch: false }, // 29
-    MqcState { qe: 0x0ac1, nmps: 31, nlps: 28, switch: false }, // 30
-    MqcState { qe: 0x09c1, nmps: 32, nlps: 29, switch: false }, // 31
-    MqcState { qe: 0x08a1, nmps: 33, nlps: 30, switch: false }, // 32
-    MqcState { qe: 0x0521, nmps: 34, nlps: 31, switch: false }, // 33
-    MqcState { qe: 0x0441, nmps: 35, nlps: 32, switch: false }, // 34
-    MqcState { qe: 0x02a1, nmps: 36, nlps: 33, switch: false }, // 35
-    MqcState { qe: 0x0221, nmps: 37, nlps: 34, switch: false }, // 36
-    MqcState { qe: 0x0141, nmps: 38, nlps: 35, switch: false }, // 37
-    MqcState { qe: 0x0111, nmps: 39, nlps: 36, switch: false }, // 38
-    MqcState { qe: 0x0085, nmps: 40, nlps: 37, switch: false }, // 39
-    MqcState { qe: 0x0049, nmps: 41, nlps: 38, switch: false }, // 40
-    MqcState { qe: 0x0025, nmps: 42, nlps: 39, switch: false }, // 41
-    MqcState { qe: 0x0015, nmps: 43, nlps: 40, switch: false }, // 42
-    MqcState { qe: 0x0009, nmps: 44, nlps: 41, switch: false }, // 43
-    MqcState { qe: 0x0005, nmps: 45, nlps: 42, switch: false }, // 44
-    MqcState { qe: 0x0001, nmps: 45, nlps: 43, switch: false }, // 45
-    MqcState { qe: 0x5601, nmps: 46, nlps: 46, switch: false }, // 46 (uniform)
+    MqcState {
+        qe: 0x5601,
+        nmps: 1,
+        nlps: 1,
+        switch: true,
+    }, //  0
+    MqcState {
+        qe: 0x3401,
+        nmps: 2,
+        nlps: 6,
+        switch: false,
+    }, //  1
+    MqcState {
+        qe: 0x1801,
+        nmps: 3,
+        nlps: 9,
+        switch: false,
+    }, //  2
+    MqcState {
+        qe: 0x0ac1,
+        nmps: 4,
+        nlps: 12,
+        switch: false,
+    }, //  3
+    MqcState {
+        qe: 0x0521,
+        nmps: 5,
+        nlps: 29,
+        switch: false,
+    }, //  4
+    MqcState {
+        qe: 0x0221,
+        nmps: 38,
+        nlps: 33,
+        switch: false,
+    }, //  5
+    MqcState {
+        qe: 0x5601,
+        nmps: 7,
+        nlps: 6,
+        switch: true,
+    }, //  6
+    MqcState {
+        qe: 0x5401,
+        nmps: 8,
+        nlps: 14,
+        switch: false,
+    }, //  7
+    MqcState {
+        qe: 0x4801,
+        nmps: 9,
+        nlps: 14,
+        switch: false,
+    }, //  8
+    MqcState {
+        qe: 0x3801,
+        nmps: 10,
+        nlps: 14,
+        switch: false,
+    }, //  9
+    MqcState {
+        qe: 0x3001,
+        nmps: 11,
+        nlps: 17,
+        switch: false,
+    }, // 10
+    MqcState {
+        qe: 0x2401,
+        nmps: 12,
+        nlps: 18,
+        switch: false,
+    }, // 11
+    MqcState {
+        qe: 0x1c01,
+        nmps: 13,
+        nlps: 20,
+        switch: false,
+    }, // 12
+    MqcState {
+        qe: 0x1601,
+        nmps: 29,
+        nlps: 21,
+        switch: false,
+    }, // 13
+    MqcState {
+        qe: 0x5601,
+        nmps: 15,
+        nlps: 14,
+        switch: true,
+    }, // 14
+    MqcState {
+        qe: 0x5401,
+        nmps: 16,
+        nlps: 14,
+        switch: false,
+    }, // 15
+    MqcState {
+        qe: 0x5101,
+        nmps: 17,
+        nlps: 15,
+        switch: false,
+    }, // 16
+    MqcState {
+        qe: 0x4801,
+        nmps: 18,
+        nlps: 16,
+        switch: false,
+    }, // 17
+    MqcState {
+        qe: 0x3801,
+        nmps: 19,
+        nlps: 17,
+        switch: false,
+    }, // 18
+    MqcState {
+        qe: 0x3401,
+        nmps: 20,
+        nlps: 18,
+        switch: false,
+    }, // 19
+    MqcState {
+        qe: 0x3001,
+        nmps: 21,
+        nlps: 19,
+        switch: false,
+    }, // 20
+    MqcState {
+        qe: 0x2801,
+        nmps: 22,
+        nlps: 19,
+        switch: false,
+    }, // 21
+    MqcState {
+        qe: 0x2401,
+        nmps: 23,
+        nlps: 20,
+        switch: false,
+    }, // 22
+    MqcState {
+        qe: 0x2201,
+        nmps: 24,
+        nlps: 21,
+        switch: false,
+    }, // 23
+    MqcState {
+        qe: 0x1c01,
+        nmps: 25,
+        nlps: 22,
+        switch: false,
+    }, // 24
+    MqcState {
+        qe: 0x1801,
+        nmps: 26,
+        nlps: 23,
+        switch: false,
+    }, // 25
+    MqcState {
+        qe: 0x1601,
+        nmps: 27,
+        nlps: 24,
+        switch: false,
+    }, // 26
+    MqcState {
+        qe: 0x1401,
+        nmps: 28,
+        nlps: 25,
+        switch: false,
+    }, // 27
+    MqcState {
+        qe: 0x1201,
+        nmps: 29,
+        nlps: 26,
+        switch: false,
+    }, // 28
+    MqcState {
+        qe: 0x1101,
+        nmps: 30,
+        nlps: 27,
+        switch: false,
+    }, // 29
+    MqcState {
+        qe: 0x0ac1,
+        nmps: 31,
+        nlps: 28,
+        switch: false,
+    }, // 30
+    MqcState {
+        qe: 0x09c1,
+        nmps: 32,
+        nlps: 29,
+        switch: false,
+    }, // 31
+    MqcState {
+        qe: 0x08a1,
+        nmps: 33,
+        nlps: 30,
+        switch: false,
+    }, // 32
+    MqcState {
+        qe: 0x0521,
+        nmps: 34,
+        nlps: 31,
+        switch: false,
+    }, // 33
+    MqcState {
+        qe: 0x0441,
+        nmps: 35,
+        nlps: 32,
+        switch: false,
+    }, // 34
+    MqcState {
+        qe: 0x02a1,
+        nmps: 36,
+        nlps: 33,
+        switch: false,
+    }, // 35
+    MqcState {
+        qe: 0x0221,
+        nmps: 37,
+        nlps: 34,
+        switch: false,
+    }, // 36
+    MqcState {
+        qe: 0x0141,
+        nmps: 38,
+        nlps: 35,
+        switch: false,
+    }, // 37
+    MqcState {
+        qe: 0x0111,
+        nmps: 39,
+        nlps: 36,
+        switch: false,
+    }, // 38
+    MqcState {
+        qe: 0x0085,
+        nmps: 40,
+        nlps: 37,
+        switch: false,
+    }, // 39
+    MqcState {
+        qe: 0x0049,
+        nmps: 41,
+        nlps: 38,
+        switch: false,
+    }, // 40
+    MqcState {
+        qe: 0x0025,
+        nmps: 42,
+        nlps: 39,
+        switch: false,
+    }, // 41
+    MqcState {
+        qe: 0x0015,
+        nmps: 43,
+        nlps: 40,
+        switch: false,
+    }, // 42
+    MqcState {
+        qe: 0x0009,
+        nmps: 44,
+        nlps: 41,
+        switch: false,
+    }, // 43
+    MqcState {
+        qe: 0x0005,
+        nmps: 45,
+        nlps: 42,
+        switch: false,
+    }, // 44
+    MqcState {
+        qe: 0x0001,
+        nmps: 45,
+        nlps: 43,
+        switch: false,
+    }, // 45
+    MqcState {
+        qe: 0x5601,
+        nmps: 46,
+        nlps: 46,
+        switch: false,
+    }, // 46 (uniform)
 ];
 
 /// 컨텍스트: 상태 인덱스 + MPS 값
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, Default)]
 pub struct MqcContext {
     pub state: u8,
     pub mps: u8,
-}
-
-impl Default for MqcContext {
-    fn default() -> Self {
-        Self { state: 0, mps: 0 }
-    }
 }
 
 // ── MQ 인코더 ──
@@ -335,29 +563,27 @@ impl MqcEncoder {
             self.buf[self.bp] = (self.c >> 20) as u8;
             self.c &= 0xFFFFF;
             self.ct = 7;
+        } else if (self.c & 0x8000000) == 0 {
+            self.bp += 1;
+            self.ensure_buf_size();
+            self.buf[self.bp] = (self.c >> 19) as u8;
+            self.c &= 0x7FFFF;
+            self.ct = 8;
         } else {
-            if (self.c & 0x8000000) == 0 {
+            self.buf[self.bp] += 1;
+            if self.buf[self.bp] == 0xFF {
+                self.c &= 0x7FFFFFF;
+                self.bp += 1;
+                self.ensure_buf_size();
+                self.buf[self.bp] = (self.c >> 20) as u8;
+                self.c &= 0xFFFFF;
+                self.ct = 7;
+            } else {
                 self.bp += 1;
                 self.ensure_buf_size();
                 self.buf[self.bp] = (self.c >> 19) as u8;
                 self.c &= 0x7FFFF;
                 self.ct = 8;
-            } else {
-                self.buf[self.bp] += 1;
-                if self.buf[self.bp] == 0xFF {
-                    self.c &= 0x7FFFFFF;
-                    self.bp += 1;
-                    self.ensure_buf_size();
-                    self.buf[self.bp] = (self.c >> 20) as u8;
-                    self.c &= 0xFFFFF;
-                    self.ct = 7;
-                } else {
-                    self.bp += 1;
-                    self.ensure_buf_size();
-                    self.buf[self.bp] = (self.c >> 19) as u8;
-                    self.c &= 0x7FFFF;
-                    self.ct = 8;
-                }
             }
         }
     }

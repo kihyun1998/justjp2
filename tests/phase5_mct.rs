@@ -17,8 +17,8 @@ fn rct_encode_white() {
 #[test]
 fn rct_encode_red() {
     let mut c0 = vec![255i32]; // R
-    let mut c1 = vec![0i32];   // G
-    let mut c2 = vec![0i32];   // B
+    let mut c1 = vec![0i32]; // G
+    let mut c2 = vec![0i32]; // B
     rct_forward(&mut c0, &mut c1, &mut c2);
     // Y = floor((255 + 0 + 0) / 4) = 63
     assert_eq!(c0[0], 63, "Y for red");

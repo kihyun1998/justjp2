@@ -1,5 +1,4 @@
 /// Phase 9: JPEG 2000 marker segment definitions and read/write functions.
-
 use crate::error::{Jp2Error, Result};
 use crate::stream::{SliceReader, VecWriter};
 
@@ -66,15 +65,15 @@ impl SizComp {
 
 #[derive(Debug, Clone)]
 pub struct CodMarker {
-    pub coding_style: u8,   // Scod
-    pub prog_order: u8,     // SGcod: progression order
-    pub num_layers: u16,    // SGcod: number of layers
-    pub mct: u8,            // SGcod: multiple component transform (0 or 1)
-    pub num_decomp: u8,     // SPcod: number of decomposition levels
-    pub cblk_width_exp: u8, // SPcod: code-block width exponent offset (actual = 2^(exp+2))
+    pub coding_style: u8,    // Scod
+    pub prog_order: u8,      // SGcod: progression order
+    pub num_layers: u16,     // SGcod: number of layers
+    pub mct: u8,             // SGcod: multiple component transform (0 or 1)
+    pub num_decomp: u8,      // SPcod: number of decomposition levels
+    pub cblk_width_exp: u8,  // SPcod: code-block width exponent offset (actual = 2^(exp+2))
     pub cblk_height_exp: u8, // SPcod: code-block height exponent offset
-    pub cblk_style: u8,     // SPcod: code-block coding style
-    pub transform: u8,      // SPcod: wavelet transform (0=9/7, 1=5/3)
+    pub cblk_style: u8,      // SPcod: code-block coding style
+    pub transform: u8,       // SPcod: wavelet transform (0=9/7, 1=5/3)
     /// SPcod precinct sizes (Table A.21), one byte per resolution level from
     /// the NL·LL band up, PPx in the low four bits and PPy in the high four;
     /// present when Scod bit 0 is set, empty otherwise.
@@ -85,7 +84,7 @@ pub struct CodMarker {
 
 #[derive(Debug, Clone)]
 pub struct QcdMarker {
-    pub quant_style: u8,     // Sqcd: quantization style (bits 0-4) + guard bits (bits 5-7)
+    pub quant_style: u8, // Sqcd: quantization style (bits 0-4) + guard bits (bits 5-7)
     pub stepsizes: Vec<u16>, // SPqcd: step sizes
 }
 
@@ -120,9 +119,7 @@ pub fn read_siz(reader: &mut SliceReader) -> Result<SizMarker> {
     let num_comps = reader.read_u16_be()?;
 
     if num_comps == 0 {
-        return Err(Jp2Error::InvalidData(
-            "SIZ: zero components".to_string(),
-        ));
+        return Err(Jp2Error::InvalidData("SIZ: zero components".to_string()));
     }
 
     // Expected length: 38 + 3 * num_comps + 2 (Lsiz field itself counted in length)
@@ -159,7 +156,7 @@ pub fn read_siz(reader: &mut SliceReader) -> Result<SizMarker> {
 /// Write SIZ marker segment (marker code + length + payload).
 pub fn write_siz(writer: &mut VecWriter, siz: &SizMarker) {
     writer.write_u16_be(SIZ);
-    let length = 38 + 3 * siz.num_comps as u16;
+    let length = 38 + 3 * siz.num_comps;
     writer.write_u16_be(length); // Lsiz
     writer.write_u16_be(siz.profile);
     writer.write_u32_be(siz.width);
@@ -185,15 +182,15 @@ pub fn read_cod(reader: &mut SliceReader) -> Result<CodMarker> {
         return Err(Jp2Error::InvalidData("COD marker too short".to_string()));
     }
 
-    let coding_style = reader.read_u8()?;  // Scod
-    let prog_order = reader.read_u8()?;     // SGcod: progression order
+    let coding_style = reader.read_u8()?; // Scod
+    let prog_order = reader.read_u8()?; // SGcod: progression order
     let num_layers = reader.read_u16_be()?; // SGcod: number of layers
-    let mct = reader.read_u8()?;            // SGcod: MCT
-    let num_decomp = reader.read_u8()?;     // SPcod: decomposition levels
+    let mct = reader.read_u8()?; // SGcod: MCT
+    let num_decomp = reader.read_u8()?; // SPcod: decomposition levels
     let cblk_width_exp = reader.read_u8()?; // SPcod: cblk width exp
     let cblk_height_exp = reader.read_u8()?; // SPcod: cblk height exp
-    let cblk_style = reader.read_u8()?;     // SPcod: cblk style
-    let transform = reader.read_u8()?;      // SPcod: wavelet transform
+    let cblk_style = reader.read_u8()?; // SPcod: cblk style
+    let transform = reader.read_u8()?; // SPcod: wavelet transform
     let precinct_sizes = if coding_style & 0x01 != 0 {
         let count = usize::from(num_decomp) + 1;
         if length < 12 + count {
@@ -324,9 +321,9 @@ pub fn write_qcd(writer: &mut VecWriter, qcd: &QcdMarker) {
 /// SOT marker data (parsed fields).
 #[derive(Debug, Clone)]
 pub struct SotMarker {
-    pub tile_index: u16,  // Isot
+    pub tile_index: u16,    // Isot
     pub tile_part_len: u32, // Psot: length of tile-part (0 = until EOC)
-    pub tile_part_no: u8, // TPsot
+    pub tile_part_no: u8,   // TPsot
     pub num_tile_parts: u8, // TNsot (0 = unknown)
 }
 
