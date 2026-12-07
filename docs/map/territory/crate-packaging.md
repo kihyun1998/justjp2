@@ -13,7 +13,7 @@ Read from the files named under *Code*.
 - The changelog follows Keep a Changelog and links compare URLs for `v0.1.0` and `v0.1.1`; the local repository has no tags (`git tag`, 2026-12-02).
 - Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT`, and `LICENSE.md` stating the dual licence.
 - 0.1.0 is on crates.io: justpdf's lock files resolve it from the registry (read at justpdf `f3fb0b7`, 2026-12-02). kihyun1998/justpdf#230 (2026-10-06) names 0.1.1 as the latest.
-- 0.1.0 and 0.1.1 decode no standard file. They are to be yanked once a later version is published and justpdf has moved to it (maintainer, 2026-12-07); yanking first would leave a new `justjp2 = "0.1"` requirement with nothing to resolve to.
+- 0.1.0 and 0.1.1 decode no standard file. Both were yanked on 2026-12-07, after 0.2.0 was published and justpdf moved to it (kihyun1998/justpdf 2114e11), as the maintainer had decided; yanking first would have left a new `justjp2 = "0.1"` requirement with nothing to resolve to. crates.io lists both as yanked (read 2026-12-07).
 
 ## Code
 - `Cargo.toml`, `Cargo.lock`, `README.md`, `CHANGELOG.md`, `LICENSE`, `LICENSE-MIT`, `LICENSE.md`
