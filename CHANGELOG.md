@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - not yet published
+
 ### Changed
 
 - `decode` reads standard JPEG 2000 Part 1 codestreams: the tile body is read
@@ -171,5 +173,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SIMD-friendly batch operations**: RCT/ICT and DWT predict/update
 - **Compatibility**: Verified header parsing of openjpeg-generated files
 
+[Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/kihyun1998/justjp2/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/kihyun1998/justjp2/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kihyun1998/justjp2/releases/tag/v0.1.0

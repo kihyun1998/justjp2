@@ -8,11 +8,12 @@ What is published as the `justjp2` crate and what it says about itself: the mani
 
 ## Design model
 Read from the files named under *Code*.
-- `Cargo.toml`: version 0.1.1, edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests (maintainer, 2026-12-07: they read fixtures that were never packaged); they run in the repository and in CI.
+- `Cargo.toml`: version 0.2.0 (maintainer, 2026-12-07: breaking, so 0.2.0 and not 0.1.2; not yet published or tagged, the changelog's date is written when `v0.2.0` is pushed), edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests (maintainer, 2026-12-07: they read fixtures that were never packaged); they run in the repository and in CI.
 - Every module is `pub mod` in `lib.rs`, so each internal function and struct is public API under semantic versioning.
 - The changelog follows Keep a Changelog and links compare URLs for `v0.1.0` and `v0.1.1`; the local repository has no tags (`git tag`, 2026-12-02).
 - Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT`, and `LICENSE.md` stating the dual licence.
 - 0.1.0 is on crates.io: justpdf's lock files resolve it from the registry (read at justpdf `f3fb0b7`, 2026-12-02). kihyun1998/justpdf#230 (2026-10-06) names 0.1.1 as the latest.
+- 0.1.0 and 0.1.1 decode no standard file. They are to be yanked once a later version is published and justpdf has moved to it (maintainer, 2026-12-07); yanking first would leave a new `justjp2 = "0.1"` requirement with nothing to resolve to.
 
 ## Code
 - `Cargo.toml`, `Cargo.lock`, `README.md`, `CHANGELOG.md`, `LICENSE`, `LICENSE-MIT`, `LICENSE.md`
