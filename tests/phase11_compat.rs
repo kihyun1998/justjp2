@@ -67,8 +67,8 @@ fn compat_multi_tile() {
     assert_eq!(header.siz.tile_height, 32);
     assert_eq!(header.siz.num_comps, 1);
 
-    let ntx = (header.siz.width + header.siz.tile_width - 1) / header.siz.tile_width;
-    let nty = (header.siz.height + header.siz.tile_height - 1) / header.siz.tile_height;
+    let ntx = header.siz.width.div_ceil(header.siz.tile_width);
+    let nty = header.siz.height.div_ceil(header.siz.tile_height);
     assert_eq!(ntx * nty, 4);
 }
 

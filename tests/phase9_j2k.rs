@@ -838,7 +838,7 @@ fn a_main_qcc_overrides_the_main_qcd() {
     let broken = with_segment(&data, QCD, &NO_EXPONENTS);
     assert_invalid(&broken, NO_EXPONENTS_ERROR);
     assert_eq!(
-        samples(&insert_before(&broken, QCD, &as_qcc(&good, 0))),
+        samples(&insert_before(&broken, QCD, &as_qcc(good, 0))),
         samples(&data)
     );
 }
@@ -850,7 +850,7 @@ fn a_tile_part_qcd_overrides_a_main_qcc() {
     let broken = insert_before(&data, QCD, &as_qcc(&NO_EXPONENTS, 0));
     assert_invalid(&broken, NO_EXPONENTS_ERROR);
     assert_eq!(
-        samples(&in_tile_part_header(&broken, 0, &good)),
+        samples(&in_tile_part_header(&broken, 0, good)),
         samples(&data)
     );
 }
@@ -863,7 +863,7 @@ fn a_tile_part_qcc_overrides_the_tile_part_qcd() {
         &in_tile_part_header(&data, 0, &NO_EXPONENTS),
         NO_EXPONENTS_ERROR,
     );
-    let markers = [&NO_EXPONENTS[..], &as_qcc(&good, 0)].concat();
+    let markers = [&NO_EXPONENTS[..], &as_qcc(good, 0)].concat();
     assert_eq!(
         samples(&in_tile_part_header(&data, 0, &markers)),
         samples(&data)
@@ -875,10 +875,10 @@ fn a_qcc_outside_the_components_or_repeated_is_invalid() {
     let data = fixture("gray_lossless.j2k");
     let good = segment_bytes(&data, QCD);
     assert_invalid(
-        &insert_before(&data, QCD, &as_qcc(&good, 1)),
+        &insert_before(&data, QCD, &as_qcc(good, 1)),
         "QCC for component 1 of 1",
     );
-    let twice = [as_qcc(&good, 0), as_qcc(&good, 0)].concat();
+    let twice = [as_qcc(good, 0), as_qcc(good, 0)].concat();
     assert_invalid(
         &insert_before(&data, QCD, &twice),
         "a second QCC for component 0",

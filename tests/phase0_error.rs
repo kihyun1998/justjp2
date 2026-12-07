@@ -50,7 +50,7 @@ fn error_is_send_sync() {
 fn error_source() {
     use std::error::Error;
 
-    let io_err = std::io::Error::new(std::io::ErrorKind::Other, "test");
+    let io_err = std::io::Error::other("test");
     let jp2_err = Jp2Error::Io(io_err);
     assert!(jp2_err.source().is_some());
 
