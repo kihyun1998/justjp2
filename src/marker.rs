@@ -361,6 +361,72 @@ pub fn read_rgn(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, RgnMar
     Ok((comp, RgnMarker { style, shift }))
 }
 
+/// One progression order change of a POC marker segment (T.800 A.6.6,
+/// Table A.32), as it is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PocChange {
+    /// RSpoc: the first resolution level.
+    pub res_start: u8,
+    /// CSpoc: the first component.
+    pub comp_start: u16,
+    /// LYEpoc: the layer the change ends before.
+    pub layer_end: u16,
+    /// REpoc: the resolution level the change ends before.
+    pub res_end: u8,
+    /// CEpoc: the component the change ends before, a 0 read as 256.
+    pub comp_end: u16,
+    /// Ppoc: the progression order, as COD's SGcod gives one.
+    pub order: u8,
+}
+
+/// A POC marker segment: its progression order changes, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PocMarker {
+    pub changes: Vec<PocChange>,
+}
+
+/// Read a POC marker segment (after the marker code has been consumed). Its
+/// component indices take one byte when the image has fewer than 257
+/// components and two otherwise; a CEpoc of 0 is read as 256 (Table A.32).
+/// The values are not checked here.
+///
+/// # Errors
+/// `InvalidData` when `Lpoc` is not 2 plus a whole, non-zero number of
+/// changes (A-6); `OutOfBounds` when they run past the data.
+pub fn read_poc(reader: &mut SliceReader, num_comps: u16) -> Result<PocMarker> {
+    let length = reader.read_u16_be()? as usize;
+    let index_len = component_index_len(num_comps);
+    let change_len = 5 + 2 * index_len;
+    let body = length.saturating_sub(2);
+    if body == 0 || body % change_len != 0 {
+        return Err(Jp2Error::InvalidData(format!(
+            "POC of {length} bytes with changes of {change_len}"
+        )));
+    }
+    let count = body / change_len;
+    let mut changes = Vec::with_capacity(count);
+    for _ in 0..count {
+        let res_start = reader.read_u8()?;
+        let comp_start = read_component_index(reader, num_comps)?;
+        let layer_end = reader.read_u16_be()?;
+        let res_end = reader.read_u8()?;
+        let comp_end = match read_component_index(reader, num_comps)? {
+            0 => 256,
+            end => end,
+        };
+        let order = reader.read_u8()?;
+        changes.push(PocChange {
+            res_start,
+            comp_start,
+            layer_end,
+            res_end,
+            comp_end,
+            order,
+        });
+    }
+    Ok(PocMarker { changes })
+}
+
 /// Read QCD marker segment (after marker code has been consumed).
 pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
     let length = reader.read_u16_be()? as usize; // Lqcd

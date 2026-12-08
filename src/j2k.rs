@@ -11,7 +11,8 @@
 //! quantization, with or without
 //! the reversible colour transform, or the irreversible 9/7 transform with
 //! derived or expounded scalar quantization, with or without the irreversible
-//! colour transform; all five progression orders, any precinct sizes, SOP and
+//! colour transform; all five progression orders, changed by POC in the main
+//! header or in tile-part headers, any precinct sizes, SOP and
 //! EPH markers, any number of layers and every code-block style flag of
 //! Part 1; any sub-sampling of components and any image and tile offsets;
 //! a region of interest by the Maxshift method.
@@ -25,6 +26,7 @@ use std::collections::BTreeMap;
 use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
 use crate::marker::*;
+use crate::pi::Progression;
 use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
 use crate::t1::{CblkStyle, T1};
@@ -50,6 +52,8 @@ pub struct J2kHeader {
     /// The main header's RGN markers, by the index of the component each
     /// one is for.
     pub rgn: BTreeMap<u16, RgnMarker>,
+    /// The main header's POC marker.
+    pub poc: Option<PocMarker>,
 }
 
 const MAX_PRECISION: u32 = 30;
@@ -133,6 +137,7 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
             })
             .collect();
         let own = tile.cod.is_some()
+            || tile.poc.is_some()
             || tile.qcd.is_some()
             || !tile.qcc.is_empty()
             || !tile.coc.is_empty()
@@ -288,11 +293,36 @@ fn tile_coding(
             .map_or(0, |rgn| rgn.shift);
         components.push(component_coding(style, qcd, shift, budget)?);
     }
+    let order = |code: u8, name: &str| {
+        ProgOrder::from_u8(code)
+            .ok_or_else(|| Jp2Error::InvalidData(format!("{name}: progression order {code}")))
+    };
+    let poc = tile.poc.as_ref().or(header.poc.as_ref());
+    let progressions = match poc {
+        Some(poc) => {
+            budget.charge::<Progression>(poc.changes.len() as u64)?;
+            let mut progressions = Vec::with_capacity(poc.changes.len());
+            for change in &poc.changes {
+                progressions.push(Progression {
+                    order: order(change.order, "POC")?,
+                    layer_end: u32::from(change.layer_end),
+                    res_start: u32::from(change.res_start),
+                    res_end: u32::from(change.res_end),
+                    comp_start: u32::from(change.comp_start),
+                    comp_end: u32::from(change.comp_end),
+                });
+            }
+            progressions
+        }
+        None => {
+            budget.charge::<Progression>(1)?;
+            vec![Progression::whole(order(cod.prog_order, "COD")?)]
+        }
+    };
     Ok(TileCoding {
         num_layers: u32::from(cod.num_layers),
-        prog_order: ProgOrder::from_u8(cod.prog_order).ok_or_else(|| {
-            Jp2Error::InvalidData(format!("COD: progression order {}", cod.prog_order))
-        })?,
+        progressions,
+        from_poc: poc.is_some(),
         sop: cod.coding_style & 0x02 != 0,
         eph: cod.coding_style & 0x04 != 0,
         use_mct: cod.mct == 1,
@@ -383,6 +413,7 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
     let mut qcc = BTreeMap::new();
     let mut coc = BTreeMap::new();
     let mut rgn = BTreeMap::new();
+    let mut poc: Option<PocMarker> = None;
     let mut others = Vec::new();
     let mut stop = 0;
 
@@ -397,6 +428,17 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
                     Jp2Error::InvalidData(format!("marker 0x{marker:04X} before SIZ"))
                 })?;
                 read_per_component(reader, marker, siz, &mut qcc, &mut coc, &mut rgn)?;
+            }
+            POC => {
+                let siz = siz
+                    .as_ref()
+                    .ok_or_else(|| Jp2Error::InvalidData("POC before SIZ".to_string()))?;
+                if poc.is_some() {
+                    return Err(Jp2Error::InvalidData(
+                        "a second POC in the main header".to_string(),
+                    ));
+                }
+                poc = Some(read_poc(reader, siz.num_comps)?);
             }
             SOT | SOD | EOC => {
                 stop = marker;
@@ -421,6 +463,7 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
             qcc,
             coc,
             rgn,
+            poc,
         },
         others,
         stop,
@@ -489,7 +532,6 @@ fn unsupported(what: impl Into<String>) -> Jp2Error {
 fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
     for &marker in others {
         match marker {
-            POC => return Err(unsupported("POC marker (progression order change)")),
             PPM => return Err(unsupported("PPM marker (packed packet headers)")),
             TLM | PLM | CRG | COM => {}
             _ => {
@@ -550,7 +592,38 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
         }
     }
     check_coding(&siz.comps, &header.cod)?;
+    if let Some(poc) = &header.poc {
+        check_poc(&siz.comps, poc)?;
+    }
     check_per_component(&header.coc, &header.rgn)
+}
+
+fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
+    let wide = comps.len() >= 257;
+    for change in &poc.changes {
+        let invalid = |what: String| Err(Jp2Error::InvalidData(format!("POC: {what}")));
+        if change.order > 4 {
+            return invalid(format!("progression order {}", change.order));
+        }
+        if change.res_end <= change.res_start || change.res_end > 33 {
+            return invalid(format!(
+                "resolution levels {} to {}",
+                change.res_start, change.res_end
+            ));
+        }
+        if change.layer_end == 0 {
+            return invalid("a change ending before layer 0".to_string());
+        }
+        let comp_end_max = if wide { 16_384 } else { 256 };
+        if change.comp_end <= change.comp_start || change.comp_end > comp_end_max {
+            return invalid(format!(
+                "components {} to {}",
+                change.comp_start, change.comp_end
+            ));
+        }
+        check_position_order(comps, change.order, "POC")?;
+    }
+    Ok(())
 }
 
 fn check_per_component(
@@ -571,7 +644,7 @@ fn check_rgn(rgn: &RgnMarker) -> Result<()> {
 fn check_coding(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
     check_cod(cod)?;
     check_colour_transform(comps, cod)?;
-    check_position_order(comps, cod)
+    check_position_order(comps, cod.prog_order, "COD")
 }
 
 fn check_cod(cod: &CodMarker) -> Result<()> {
@@ -663,16 +736,15 @@ fn check_quantization(transform: u8, qcd: &QcdMarker) -> Result<()> {
     )))
 }
 
-fn check_position_order(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
-    let order = ProgOrder::from_u8(cod.prog_order);
+fn check_position_order(comps: &[SizComp], code: u8, name: &str) -> Result<()> {
+    let order = ProgOrder::from_u8(code);
     let uneven = comps
         .iter()
         .position(|c| !c.dx.is_power_of_two() || !c.dy.is_power_of_two());
     match (order, uneven) {
         (Some(ProgOrder::Rpcl | ProgOrder::Pcrl), Some(i)) => Err(Jp2Error::InvalidData(format!(
-            "COD: progression order {} with component {i} sub-sampled by a factor that is not \
-             a power of two",
-            cod.prog_order
+            "{name}: progression order {code} with component {i} sub-sampled by a factor that is \
+             not a power of two"
         ))),
         _ => Ok(()),
     }
@@ -697,6 +769,7 @@ fn check_colour_transform(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
 #[derive(Default)]
 struct TileData {
     cod: Option<CodMarker>,
+    poc: Option<PocMarker>,
     qcd: Option<QcdMarker>,
     qcc: BTreeMap<u16, QcdMarker>,
     coc: BTreeMap<u16, CocMarker>,
@@ -738,12 +811,36 @@ fn read_tile_parts(
         }
         let first = tile.parts == 0;
         tile.parts += 1;
+        let mut header_poc = false;
 
         loop {
             let marker = read_marker(reader)?;
             match marker {
                 SOD => break,
                 PLT | COM => skip_segment(reader)?,
+                POC => {
+                    if header_poc {
+                        return Err(Jp2Error::InvalidData(
+                            "a second POC in a tile-part header".to_string(),
+                        ));
+                    }
+                    header_poc = true;
+                    let read = read_poc(reader, siz.num_comps)?;
+                    check_poc(&siz.comps, &read)?;
+                    match &mut tile.poc {
+                        Some(poc) if !first => {
+                            poc.changes.reserve_exact(read.changes.len());
+                            poc.changes.extend(read.changes);
+                        }
+                        None if first => tile.poc = Some(read),
+                        _ => {
+                            return Err(Jp2Error::InvalidData(format!(
+                                "POC in tile-part {} of tile {} whose first tile-part has none",
+                                sot.tile_part_no, sot.tile_index
+                            )))
+                        }
+                    }
+                }
                 COD | QCD | COC | QCC | RGN if !first => {
                     return Err(Jp2Error::InvalidData(format!(
                         "marker 0x{marker:04X} in a tile-part header other than the first"
@@ -768,7 +865,7 @@ fn read_tile_parts(
                         "a second marker 0x{marker:04X} in a tile-part header"
                     )))
                 }
-                POC | PPT => {
+                PPT => {
                     return Err(unsupported(format!(
                         "marker 0x{marker:04X} in a tile-part header"
                     )))

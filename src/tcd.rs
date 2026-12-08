@@ -18,11 +18,10 @@ use crate::budget::Budget;
 use crate::dwt::{self, InverseScratch};
 use crate::error::{Jp2Error, Result};
 use crate::mct;
-use crate::pi::{self, PiComponent, PiResolution};
+use crate::pi::{self, PiComponent, PiResolution, Progression};
 use crate::quantize::{self, StepSize};
 use crate::t1::{to_signed, CblkStyle, Orient, MAX_BITPLANES, T1};
 use crate::t2::{self, PacketSyntax, PrecinctBand};
-use crate::types::ProgOrder;
 
 /// The precinct size exponent when COD signals no precinct sizes (Scod bit 0
 /// clear): PPx = PPy = 15 (T.800 A.6.1).
@@ -33,8 +32,13 @@ pub const DEFAULT_PRECINCT_EXP: u32 = 15;
 pub struct TileCoding {
     /// Number of quality layers.
     pub num_layers: u32,
-    /// The progression order of the tile's packets.
-    pub prog_order: ProgOrder,
+    /// The progression order volumes the tile's packets follow, in turn:
+    /// its POC's, or one of every packet in COD's progression order.
+    pub progressions: Vec<Progression>,
+    /// Whether the progressions come from a POC. The last volume of such a
+    /// tile may be incomplete (T.800 B.12.3): the packets after the end of
+    /// its body are empty.
+    pub from_poc: bool,
     /// Scod bit 1: an SOP marker segment may precede each packet.
     pub sop: bool,
     /// Scod bit 2: an EPH marker follows each packet header.
@@ -220,7 +224,6 @@ struct PrecinctBandGeometry {
 
 #[derive(Debug)]
 struct Resolution {
-    pi: PiResolution,
     bands: Vec<Band>,
     cblk_w_exp: u32,
     cblk_h_exp: u32,
@@ -356,7 +359,6 @@ fn build_resolution(
     }
 
     Ok(Resolution {
-        pi,
         bands,
         cblk_w_exp,
         cblk_h_exp,
@@ -428,13 +430,19 @@ pub fn decode_tile(
         pis.push(comp_pis);
     }
 
-    let precincts: u64 = pis
+    budget.charge::<PiComponent>(components.len() as u64)?;
+    budget.charge::<PiResolution>(levels)?;
+    let pi_comps: Vec<PiComponent> = components
         .iter()
-        .flatten()
-        .map(|(_, pi)| u64::from(pi.precincts_across) * u64::from(pi.precincts_down))
-        .fold(0, u64::saturating_add);
-    let packets = precincts.saturating_mul(u64::from(coding.num_layers));
-    if packets > body.len() as u64 {
+        .zip(&pis)
+        .map(|(comp, comp_pis)| PiComponent {
+            dx: comp.dx,
+            dy: comp.dy,
+            resolutions: comp_pis.iter().map(|(_, pi)| pi.clone()).collect(),
+        })
+        .collect();
+    let packets = pi::packet_count(&coding.progressions, coding.num_layers, &pi_comps, budget)?;
+    if !coding.from_poc && packets > body.len() as u64 {
         return Err(Jp2Error::InvalidData(format!(
             "{packets} packets cannot fit in a tile body of {} bytes",
             body.len()
@@ -452,7 +460,7 @@ pub fn decode_tile(
         resolutions.push(comp_resolutions);
     }
 
-    read_packets(body, tile, components, coding, &mut resolutions, budget)?;
+    read_packets(body, tile, &pi_comps, coding, &mut resolutions, budget)?;
 
     budget.charge::<Decoded>(components.len() as u64)?;
     let mut decoded = Vec::with_capacity(components.len());
@@ -522,32 +530,23 @@ enum Decoded {
 fn read_packets(
     body: &[u8],
     tile: Rect,
-    components: &[TileComponent],
+    comps: &[PiComponent],
     coding: &TileCoding,
     resolutions: &mut [Vec<Resolution>],
     budget: &mut Budget,
 ) -> Result<()> {
-    budget.charge::<PiComponent>(components.len() as u64)?;
-    budget.charge::<PiResolution>(resolutions.iter().map(|r| r.len() as u64).sum())?;
-    let comps: Vec<PiComponent> = components
-        .iter()
-        .zip(resolutions.iter())
-        .map(|(comp, comp_resolutions)| PiComponent {
-            dx: comp.dx,
-            dy: comp.dy,
-            resolutions: comp_resolutions.iter().map(|res| res.pi.clone()).collect(),
-        })
-        .collect();
-
     let mut pos = 0usize;
     for packet in pi::packet_order(
-        coding.prog_order,
+        &coding.progressions,
         coding.num_layers,
         tile.x0,
         tile.y0,
-        &comps,
+        comps,
         budget,
     )? {
+        if coding.from_poc && pos == body.len() {
+            break;
+        }
         let syntax = PacketSyntax {
             sop: coding.sop,
             eph: coding.eph,

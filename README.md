@@ -15,7 +15,8 @@ codestream is:
   the irreversible colour transform), reconstructed as T.800 defines it
   (on the 8-bit reference fixtures, within 1 of OpenJPEG's output at every
   sample),
-- in any of the five progression orders, with any precinct sizes, any
+- in any of the five progression orders, changed within a tile by
+  progression order changes (POC), with any precinct sizes, any
   number of quality layers, SOP and EPH markers, and any code-block style
   flag of Part 1,
 - with any sub-sampling of components and any image and tile offsets, each
@@ -32,13 +33,14 @@ colour specification is neither applied nor reported: samples come back as
 the codestream holds them, so an sYCC file returns Y, Cb and Cr.
 Each component may be coded differently (COC), and a region of interest
 coded with the Maxshift method (RGN) is scaled back as T.800 Annex H says.
-Progression order changes (POC) and packed packet headers (PPM, PPT) are
-still to come.
+Packed packet headers (PPM, PPT) are still to come.
 
 Sizes and counts read from the file are checked where they are read, so a
 malformed or truncated file returns a `Jp2Error`: no truncated or corrupted
 variant of the reference fixtures makes `decode` panic
-(`tests/malformed_input.rs`).
+(`tests/malformed_input.rs`). A tile with a POC whose data ends between two
+packets is the exception: T.800 B.12.3 lets its last progression volume be
+incomplete, so it decodes from the packets it has.
 
 `decode_with_reduce` discards the finest resolution levels and returns the
 lower-resolution image, equal to OpenJPEG's `opj_decompress -r` output on the

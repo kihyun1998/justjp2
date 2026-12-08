@@ -195,6 +195,9 @@ fn reversible_references_equal_their_sources() {
         ("style_16.pgm", "src_gray_61x45.pgm"),
         ("style_32.pgm", "src_gray_61x45.pgm"),
         ("style_63.pgm", "src_gray_61x45.pgm"),
+        ("poc_tiles.ppm", "src_rgb_29x23.ppm"),
+        ("poc_main.ppm", "src_rgb_29x23.ppm"),
+        ("poc_overlap.ppm", "src_rgb_29x23.ppm"),
     ] {
         let source_image = image_from_pnm(&read_pnm(source));
         assert_matches(reference, &source_image, &read_pnm(reference), EXACT, 0.0);
@@ -314,6 +317,26 @@ fn code_block_style_segmentation_symbols() {
 #[test]
 fn code_block_style_every_style_flag() {
     assert_decodes_exactly("style_63.j2k", "style_63.pgm");
+}
+
+#[test]
+fn a_tile_part_poc_orders_its_tile() {
+    assert_decodes_exactly("poc_tiles.j2k", "poc_tiles.ppm");
+}
+
+#[test]
+fn a_main_header_poc_orders_every_tile() {
+    assert_decodes_exactly("poc_main.j2k", "poc_main.ppm");
+}
+
+#[test]
+fn overlapping_volumes_skip_the_packets_already_included() {
+    assert_decodes_exactly("poc_overlap.j2k", "poc_overlap.ppm");
+}
+
+#[test]
+fn a_poc_tile_whose_last_volume_is_incomplete_decodes_the_packets_there_are() {
+    assert_decodes_exactly("poc_incomplete.j2k", "poc_incomplete.ppm");
 }
 
 #[test]

@@ -351,7 +351,7 @@ fn informational_markers_are_skipped() {
 
 #[test]
 fn markers_that_change_decoding_are_refused() {
-    for (code, named) in [(POC, "POC"), (PPM, "PPM"), (0xFF50, "0xFF50")] {
+    for (code, named) in [(PPM, "PPM"), (0xFF50, "0xFF50")] {
         let mut bytes = code.to_be_bytes().to_vec();
         bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
         let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
@@ -726,11 +726,9 @@ fn tile_part_headers_follow_figures_a4_and_a5() {
         &in_tile_part_header(&data, 1, &rgn(0, 0, 3)),
         "marker 0xFF5E in a tile-part header other than the first",
     );
-    for (code, named) in [(POC, "0xFF5F"), (PPT, "0xFF61")] {
-        let mut bytes = code.to_be_bytes().to_vec();
-        bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
-        assert_unsupported(&in_tile_part_header(&data, 0, &bytes), named);
-    }
+    let mut ppt = PPT.to_be_bytes().to_vec();
+    ppt.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
+    assert_unsupported(&in_tile_part_header(&data, 0, &ppt), "0xFF61");
 }
 
 #[test]
@@ -1211,4 +1209,304 @@ fn a_shift_past_the_bit_plane_ceiling_is_refused() {
         &insert_before(&data, QCD, &rgn(0, 0, 30)),
         "bit-planes; at most 30",
     );
+}
+
+fn poc(changes: &[(u8, u8, u16, u8, u8, u8)]) -> Vec<u8> {
+    let mut bytes = POC.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&(2 + 7 * changes.len() as u16).to_be_bytes());
+    for &(rs, cs, lye, re, ce, order) in changes {
+        bytes.extend_from_slice(&[rs, cs]);
+        bytes.extend_from_slice(&lye.to_be_bytes());
+        bytes.extend_from_slice(&[re, ce, order]);
+    }
+    bytes
+}
+
+#[test]
+fn a_tile_part_poc_overrides_the_main_poc() {
+    let data = fixture("poc_tiles.j2k");
+    let main = insert_before(&data, SOT, &poc(&[(0, 0, 3, 3, 3, 0)]));
+    assert_eq!(samples(&main), samples(&data));
+}
+
+#[test]
+fn the_main_poc_overrides_a_tile_part_cod() {
+    let data = fixture("poc_main.j2k");
+    let cod = with_byte(segment_bytes(&data, COD), 5, 4);
+    assert_eq!(
+        samples(&in_tile_part_header(&data, 0, &cod)),
+        samples(&data)
+    );
+}
+
+#[test]
+fn a_poc_in_a_later_tile_part_needs_one_in_the_first() {
+    let data = fixture("tile_parts.j2k");
+    assert_invalid(
+        &in_tile_part_header(&data, 1, &poc(&[(0, 0, 1, 3, 1, 0)])),
+        "POC in tile-part 1 of tile 0 whose first tile-part has none",
+    );
+}
+
+#[test]
+fn one_poc_per_header() {
+    let data = fixture("tile_parts.j2k");
+    let segment = poc(&[(0, 0, 1, 3, 1, 0)]);
+    let twice = [segment.clone(), segment.clone()].concat();
+    assert_invalid(
+        &insert_before(&data, SOT, &twice),
+        "a second POC in the main header",
+    );
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &twice),
+        "a second POC in a tile-part header",
+    );
+    let first_and_second =
+        in_tile_part_header(&in_tile_part_header(&data, 0, &segment), 1, &segment);
+    assert_eq!(samples(&first_and_second), samples(&data));
+}
+
+#[test]
+fn poc_values_outside_table_a32_are_invalid() {
+    let data = fixture("rgb_lossless.j2k");
+    let unused = fixture("poc_overlap.j2k");
+    for (change, expected) in [
+        ((0, 0, 1, 3, 3, 5), "POC: progression order 5"),
+        ((1, 0, 1, 1, 3, 0), "POC: resolution levels 1 to 1"),
+        ((33, 0, 1, 34, 3, 0), "POC: resolution levels 33 to 34"),
+        ((0, 0, 1, 34, 3, 0), "POC: resolution levels 0 to 34"),
+        ((0, 0, 0, 3, 3, 0), "POC: a change ending before layer 0"),
+        ((0, 2, 1, 3, 2, 0), "POC: components 2 to 2"),
+    ] {
+        assert_invalid(&insert_before(&data, SOT, &poc(&[change])), expected);
+        assert_invalid(
+            &in_tile_part_header(&data, 0, &poc(&[(0, 0, 1, 3, 3, 0), change])),
+            expected,
+        );
+        assert_invalid(&insert_before(&unused, SOT, &poc(&[change])), expected);
+    }
+    let mut short = poc(&[(0, 0, 1, 3, 3, 0)]);
+    short[3] -= 1;
+    short.pop();
+    assert_invalid(
+        &insert_before(&data, SOT, &short),
+        "POC of 8 bytes with changes of 7",
+    );
+    assert_invalid(
+        &insert_before(&data, SIZ, &poc(&[(0, 0, 1, 3, 3, 0)])),
+        "POC before SIZ",
+    );
+}
+
+#[test]
+fn a_poc_in_rpcl_or_pcrl_over_a_factor_not_a_power_of_two_is_invalid() {
+    let data = fixture("sub_offset_cprl.j2k");
+    for order in [2, 3] {
+        assert_invalid(
+            &insert_before(&data, SOT, &poc(&[(0, 0, 1, 3, 3, order)])),
+            &format!("POC: progression order {order} with component 2 sub-sampled by a factor"),
+        );
+    }
+    assert!(j2k::j2k_decode(&insert_before(&data, SOT, &poc(&[(0, 0, 1, 3, 3, 4)]))).is_ok());
+}
+
+#[test]
+fn a_poc_component_end_of_0_is_256() {
+    let data = fixture("rgb_lossless.j2k");
+    assert_eq!(
+        samples(&insert_before(&data, SOT, &poc(&[(0, 0, 1, 3, 0, 1)]))),
+        samples(&data)
+    );
+}
+
+#[test]
+fn poc_reads_component_indices_of_two_bytes_from_257_components() {
+    let bytes = [
+        0x00, 0x0B, 0x01, 0x01, 0x2C, 0x00, 0x02, 0x03, 0x01, 0x2D, 0x04,
+    ];
+    let mut reader = SliceReader::new(&bytes);
+    assert_eq!(
+        read_poc(&mut reader, 300).unwrap(),
+        PocMarker {
+            changes: vec![PocChange {
+                res_start: 1,
+                comp_start: 300,
+                layer_end: 2,
+                res_end: 3,
+                comp_end: 301,
+                order: 4,
+            }]
+        }
+    );
+    let bytes = [0x00, 0x09, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x02];
+    let mut reader = SliceReader::new(&bytes);
+    assert_eq!(read_poc(&mut reader, 3).unwrap().changes[0].comp_end, 256);
+}
+
+#[test]
+fn packets_outside_every_volume_are_absent() {
+    let data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD);
+    assert_eq!(data[at + 6..at + 8], [0, 1]);
+    let mut layers = data.clone();
+    layers[at + 6..at + 8].copy_from_slice(&u16::MAX.to_be_bytes());
+    assert_invalid(&layers, "196605 packets cannot fit in a tile body");
+    let covered = insert_before(&layers, SOT, &poc(&[(0, 0, 1, 33, 1, 0)]));
+    assert_eq!(samples(&covered), samples(&data));
+}
+
+fn poc_wide(changes: &[(u8, u16, u16, u8, u16, u8)]) -> Vec<u8> {
+    let mut bytes = POC.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&(2 + 9 * changes.len() as u16).to_be_bytes());
+    for &(rs, cs, lye, re, ce, order) in changes {
+        bytes.push(rs);
+        bytes.extend_from_slice(&cs.to_be_bytes());
+        bytes.extend_from_slice(&lye.to_be_bytes());
+        bytes.push(re);
+        bytes.extend_from_slice(&ce.to_be_bytes());
+        bytes.push(order);
+    }
+    bytes
+}
+
+fn with_components(data: &[u8], count: u16) -> Vec<u8> {
+    let mut siz = j2k::j2k_read_header(data).unwrap().siz;
+    siz.num_comps = count;
+    siz.comps = vec![siz.comps[0].clone(); count as usize];
+    with_siz(data, &siz)
+}
+
+fn poc_error(data: &[u8]) -> Option<String> {
+    match j2k::j2k_decode(data) {
+        Err(Jp2Error::InvalidData(msg)) if msg.starts_with("POC") => Some(msg),
+        _ => None,
+    }
+}
+
+#[test]
+fn a_poc_component_end_past_16384_is_invalid() {
+    let wide = with_components(&fixture("gray_lossless.j2k"), 300);
+    assert_eq!(
+        poc_error(&insert_before(
+            &wide,
+            SOT,
+            &poc_wide(&[(0, 0, 1, 1, 16_385, 0)])
+        )),
+        Some("POC: components 0 to 16385".to_string())
+    );
+    assert_eq!(
+        poc_error(&insert_before(
+            &wide,
+            SOT,
+            &poc_wide(&[(0, 0, 1, 1, 16_384, 0)])
+        )),
+        None
+    );
+}
+
+#[test]
+fn a_two_byte_poc_component_end_of_0_is_256() {
+    let wide = with_components(&fixture("gray_lossless.j2k"), 300);
+    assert_eq!(
+        poc_error(&insert_before(&wide, SOT, &poc_wide(&[(0, 0, 1, 1, 0, 0)]))),
+        None
+    );
+    let bytes = [
+        0x00, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x01, 0x01, 0x00, 0x00, 0x00,
+    ];
+    let mut reader = SliceReader::new(&bytes);
+    assert_eq!(read_poc(&mut reader, 300).unwrap().changes[0].comp_end, 256);
+}
+
+#[test]
+fn a_poc_of_no_changes_is_invalid() {
+    let data = fixture("rgb_lossless.j2k");
+    assert_invalid(
+        &insert_before(&data, SOT, &[0xFF, 0x5F, 0x00, 0x02]),
+        "POC of 2 bytes with changes of 7",
+    );
+}
+
+fn tile_parts(data: &[u8]) -> Vec<usize> {
+    let mut parts = Vec::new();
+    let mut at = first_sot(data);
+    while data[at..at + 2] == [0xFF, 0x90] {
+        parts.push(at);
+        at += u32::from_be_bytes(data[at + 6..at + 10].try_into().unwrap()) as usize;
+    }
+    parts
+}
+
+fn ending_at(data: &[u8], end: usize) -> Vec<u8> {
+    let parts = tile_parts(data);
+    let last = *parts.iter().rfind(|&&p| p < end).unwrap();
+    let mut cut = [&data[..end], &[0xFF, 0xD9][..]].concat();
+    cut[last + 6..last + 10].copy_from_slice(&((end - last) as u32).to_be_bytes());
+    cut
+}
+
+fn without_last_tile_part(data: &[u8]) -> Vec<u8> {
+    let parts = tile_parts(data);
+    let last = *parts.last().unwrap();
+    let tile = &data[last + 4..last + 6];
+    let mut cut = [&data[..last], &[0xFF, 0xD9][..]].concat();
+    for &part in &parts[..parts.len() - 1] {
+        if &data[part + 4..part + 6] == tile {
+            cut[part + 11] -= 1;
+        }
+    }
+    cut
+}
+
+#[test]
+fn a_poc_tile_whose_body_ends_between_packets_reads_the_rest_as_empty() {
+    let data = fixture("poc_main.j2k");
+    let changes = j2k::j2k_read_header(&data).unwrap().poc.unwrap().changes;
+    assert_eq!(changes.len(), 2);
+    let first = &changes[0];
+    let first_alone = with_segment(
+        &data,
+        POC,
+        &poc(&[(
+            first.res_start,
+            first.comp_start as u8,
+            first.layer_end,
+            first.res_end,
+            first.comp_end as u8,
+            first.order,
+        )]),
+    );
+    let incomplete = without_last_tile_part(&data);
+    assert_eq!(
+        samples(&incomplete),
+        samples(&without_last_tile_part(&first_alone))
+    );
+    assert_ne!(samples(&incomplete), samples(&data));
+}
+
+#[test]
+fn a_poc_tile_whose_body_ends_inside_a_packet_is_refused() {
+    let data = fixture("poc_main.j2k");
+    let last = *tile_parts(&data).last().unwrap();
+    let middle = last + (data.len() - 2 - last) / 2;
+    assert_invalid(&ending_at(&data, middle), "runs past the tile data");
+}
+
+#[test]
+fn a_tile_without_poc_whose_body_ends_early_is_refused() {
+    let data = fixture("tile_parts.j2k");
+    assert!(matches!(
+        j2k::j2k_decode(&without_last_tile_part(&data)),
+        Err(Jp2Error::OutOfBounds { .. })
+    ));
+}
+
+#[test]
+fn a_poc_may_describe_more_packets_than_the_tile_body_holds() {
+    let data = fixture("gray_lossless.j2k");
+    let at = segment(&data, COD);
+    let mut layers = data.clone();
+    layers[at + 6..at + 8].copy_from_slice(&u16::MAX.to_be_bytes());
+    let described = insert_before(&layers, SOT, &poc(&[(0, 0, u16::MAX, 33, 1, 0)]));
+    assert_eq!(samples(&described), samples(&data));
 }

@@ -23,6 +23,10 @@
 | `tile_odd_lossy.j2k` | `src_gray_61x45.pgm` | `tile_odd_lossy.pgm` | as `tile_odd`, 9/7 irreversible, rate 4:1 | within 1 |
 | `tile_override.j2k` | `src_gray_61x45.pgm` | `tile_override.pgm` | 32×32 tiles; tiles 0 and 3 as `multi_tile`, tiles 1 and 2 from a 9/7 stream (2 resolutions, rate 3:1, RPCL, 16×16 code-blocks, precincts, SOP and EPH) whose COD and QCD sit in their tile-part headers | within 1 |
 | `roi.j2k` | `src_gray_61x45.pgm` | `roi.pgm` | 1 component, 9/7 irreversible, 3 resolutions, 16×16 code-blocks, 2 layers (rates 8:1 and 4:1), an RGN with a Maxshift value of 5 | within 1 |
+| `poc_tiles.j2k` | `src_rgb_29x23.ppm` | `poc_tiles.ppm` | as `rgb_rpcl` in LRCP with precincts 16×16 halved below; tile 0 has a POC in its first tile-part header: PCRL over resolution 0, CPRL over resolutions 1–2 of component 0, RLCP over resolutions 1–2 of components 1–2, each in a tile-part of its own | exactly |
+| `poc_main.j2k` | `src_rgb_29x23.ppm` | `poc_main.ppm` | as `rgb_layers` with 64×64 code-blocks and precincts 16×16 halved below, single tile; a POC in the main header: RPCL over resolutions 0–1, LRCP over resolution 2, each in a tile-part of its own | exactly |
+| `poc_overlap.j2k` | `src_rgb_29x23.ppm` | `poc_overlap.ppm` | as `rgb_layers` with 64×64 code-blocks, single tile, in two tile-parts: the first's POC gives RLCP over layers 0–1 of resolutions 0–1, the second's CPRL over component 0 and LRCP over everything, each volume skipping the packets earlier ones gave | exactly |
+| `poc_incomplete.j2k` | `src_rgb_29x23.ppm` | `poc_incomplete.ppm` | as `poc_main`, single tile, in two tile-parts: the first's header has a POC whose volumes overlap, LRCP over layer 0, then LRCP over every layer; the first's body holds the first volume's packets alone and the second's is empty, so the second volume is incomplete (B.12.3). The reference is `opj_decompress`'s, not the source | exactly |
 
 Reduced-resolution references, written by `opj_decompress -r`:
 
@@ -40,6 +44,8 @@ Every coding parameter the table does not name is `opj_compress`'s default, as e
 For the reversible fixtures the full-resolution reference output is sample for sample equal to the source; `reversible_references_equal_their_sources` checks it. `opj_decompress` writes the same bytes for `gray_lossless.jp2` as for `gray_lossless.j2k`, at full resolution and with `-r 1` (compared 2026-12-02), so the JP2 fixture shares `gray_lossless.pgm` and `gray_lossless_r1.pgm`.
 
 `opj_compress` writes no COD or QCD in a tile-part header, so `gen_tile_override.py` (Python 3.12.0, no dependencies) splices `tile_override.j2k` from two encodings of the same image on the same tile grid: the main header and tiles 0 and 3 come from the first, tiles 1 and 2 from the second with its main-header COD and QCD inserted after their SOT and their `Psot` grown to match. `opj_decompress` returns, for each tile, the samples it returns for that tile when decoding its source stream alone (compared 2026-12-02); the two source streams are not kept.
+
+`opj_compress -POC` writes the POC in the first tile-part header of the tile it names, and one tile-part per volume (`lib/openjp2/j2k.c — opj_j2k_write_first_tile_part`, read from the source; measured on these files). It gives every tile the first entries of the list whatever tile they name (`opj_j2k_setup_encoder` reads `parameters->POC[numpocs_tile]`), so only tile 0 (`T1`) is given one. Given volumes that overlap, it writes the first volume's packets alone (measured in `docs/map/territory/codestream-framing.md`), which is how `poc_incomplete.j2k` is made, so `gen_poc.py` (Python 3.12.0, reading segments with `gen_tile_override.py`'s) makes `poc_overlap.j2k` instead: it takes a single-tile LRCP stream with an SOP marker before each packet and one precinct per resolution of each component, drops the SOP markers, orders the packets by the volumes as T.800 B.12.2 has them, and writes them in two tile-parts, each with the POC of its volumes. `opj_decompress` decodes the result, and the other two, to the source exactly (2026-12-08). `gen_poc.py main` moves `poc_main.j2k`'s POC from its first tile-part header to the main header.
 
 ## Sub-sampled, offset and mixed-depth fixtures
 
@@ -138,9 +144,18 @@ opj_decompress -i rgb_lossless.j2k  -o rgb_lossless_r1.ppm  -r 1
 opj_decompress -i gray_lossless.j2k -o gray_lossless_r1.pgm -r 1
 opj_decompress -i rgb_lossy.j2k     -o rgb_lossy_r1.ppm     -r 1
 opj_decompress -i tile_lossy.j2k    -o tile_lossy_r1.pgm    -r 1
+
+opj_compress -i src_rgb_29x23.ppm -o poc_tiles.j2k -n 3 -t 13,11 -c [16,16],[8,8] -r 8,3,1   -POC T1=0,0,3,1,3,PCRL/T1=1,0,3,3,1,CPRL/T1=1,1,3,3,3,RLCP
+opj_compress -i src_rgb_29x23.ppm -o poc_tile_part.j2k -n 3 -c [16,16],[8,8] -r 8,3,1   -POC T1=0,0,3,2,3,RPCL/T1=2,0,3,3,3,LRCP
+python -B gen_poc.py main poc_tile_part.j2k poc_main.j2k
+opj_compress -i src_rgb_29x23.ppm -o poc_sop.j2k -n 3 -r 8,3,1 -SOP
+python -B gen_poc.py reorder poc_sop.j2k poc_overlap.j2k
+rm poc_tile_part.j2k poc_sop.j2k
+opj_compress -i src_rgb_29x23.ppm -o poc_incomplete.j2k -n 3 -c [16,16],[8,8] -r 8,3,1   -POC T1=0,0,1,3,3,LRCP/T1=0,0,3,3,3,LRCP
+for f in poc_tiles poc_main poc_overlap poc_incomplete; do opj_decompress -i $f.j2k -o $f.ppm; done
 ```
 
-`-n` is the number of resolutions (decomposition levels plus one), `-I` selects the 9/7 irreversible transform, `-r 4` asks for a 4:1 compression ratio (a list gives one ratio per layer, `1` meaning lossless), `-b` sets the code-block size, and `-t` sets the tile size. `-p` sets the progression order, `-c` the precinct sizes from the finest resolution down (the last one halved for the resolutions left), `-TP R` one tile-part per resolution, `-SOP` and `-EPH` the markers, and `-M` the code-block style flags as a sum. For `opj_decompress`, `-r` is the number of resolution levels to discard. With three components `opj_compress` turns the colour transform on by default.
+`-n` is the number of resolutions (decomposition levels plus one), `-I` selects the 9/7 irreversible transform, `-r 4` asks for a 4:1 compression ratio (a list gives one ratio per layer, `1` meaning lossless), `-b` sets the code-block size, and `-t` sets the tile size. `-p` sets the progression order, `-POC T<tile + 1>=<RSpoc>,<CSpoc>,<LYEpoc>,<REpoc>,<CEpoc>,<order>` the volumes of a POC, `-c` the precinct sizes from the finest resolution down (the last one halved for the resolutions left), `-TP R` one tile-part per resolution, `-SOP` and `-EPH` the markers, and `-M` the code-block style flags as a sum. For `opj_decompress`, `-r` is the number of resolution levels to discard. With three components `opj_compress` turns the colour transform on by default.
 
 The sub-sampled, offset and mixed-depth fixtures and their references, with `gen_components` on the path:
 

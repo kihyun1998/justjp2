@@ -9,10 +9,10 @@ The bytes between SOD and the end of a tile-part: the packets of the tile, each 
 ## Design model
 Read from the source and run, 2026-12-02.
 - `j2k::read_tile_parts` joins the bodies of a tile's tile-parts in `TPsot` order; since a tile-part ends at a packet boundary, the joined bytes are the tile's packet sequence (B.11).
-- `tcd::decode_tile` builds, per component and resolution, the precinct partition and, per precinct and sub-band, the code-block grid (see [tile-pipeline](tile-pipeline.md)), then reads the packets in the tile's progression order from the start of the body: `pos += t2::read_packet(&body[pos..], layer, bands, syntax)` for each packet `pi::packet_order` gives ([packet-order](packet-order.md)).
+- `tcd::decode_tile` builds, per component and resolution, the precinct partition and, per precinct and sub-band, the code-block grid (see [tile-pipeline](tile-pipeline.md)), then reads the packets in the order of the tile's progression order volumes from the start of the body: `pos += t2::read_packet(&body[pos..], layer, bands, syntax)` for each packet `pi::packet_order` gives ([packet-order](packet-order.md)).
 - Each code-block collects its bytes, pass count and codeword segment lengths over all layers in a `t2::CodeBlock`; the block coder runs once, after every packet is read, on the concatenation. Where the code-block style terminates passes, a contribution carries one length per codeword segment (B.10.7.2, see [packet-coding](packet-coding.md)). SOP segments before packets and EPH markers after headers are skipped as COD allows.
-- A body that ends before the last packet, a header running past the body, and a body length running past it are errors (`OutOfBounds` from the bit reader, `InvalidData` from `read_packet`); every cut of `gray_lossless.j2k`'s body errors (`tests/phase9_j2k.rs — truncated_tile_data_is_an_error_at_every_length`). Bytes left after the last packet are ignored.
-- Before the packet order is built, a header promising more packets than the body has bytes is refused, since every packet takes at least one byte.
+- A body that ends before the last packet, a header running past the body, and a body length running past it are errors (`OutOfBounds` from the bit reader, `InvalidData` from `read_packet`); every cut of `gray_lossless.j2k`'s body errors (`tests/phase9_j2k.rs — truncated_tile_data_is_an_error_at_every_length`). Bytes left after the last packet are ignored. In a tile with a POC, a body that ends between two packets ends the tile's packets there, the rest being empty (B.12.3; see [codestream-framing](codestream-framing.md)); one that ends inside a packet is still an error.
+- Before the packet order is built, a tile without POC whose header promises more packets than the body has bytes is refused, since every packet takes at least one byte. A POC tile may describe more packets than its body holds (B.12.3), so its packet list is bounded by the limit it is charged to, not by the body (`a_poc_may_describe_more_packets_than_the_tile_body_holds`).
 
 ## Code
 - `src/tcd.rs — decode_tile`, `read_packets`
@@ -35,5 +35,5 @@ Read from the source and run, 2026-12-02.
 - [reference-comparison](reference-comparison.md) — the fixture tests are what show a header misread.
 
 ## Known holes / open
-- A codestream truncated inside a packet is refused, where OpenJPEG decodes what arrived; whether to decode partial streams is not decided.
+- A codestream truncated inside a packet is refused, where OpenJPEG decodes what arrived; partial decoding of truncated streams is left out (maintainer, 2026-12-08, at #8), but for a POC tile cut between packets, which B.12.3 makes valid (see [codestream-framing](codestream-framing.md)).
 - Files written by 0.1.0 and 0.1.1 in the private container no longer decode with this version.

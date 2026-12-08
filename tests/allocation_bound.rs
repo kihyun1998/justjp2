@@ -653,3 +653,70 @@ fn tile_part_qcc_markers_allocate_in_proportion_to_the_input() {
     eprintln!("QCC in every tile-part: {per_byte:.1} bytes allocated per added input byte");
     assert!(per_byte < 64.0, "{per_byte} bytes per input byte");
 }
+
+fn poc_of(changes: usize) -> Vec<u8> {
+    let mut poc = vec![0xFF, 0x5F];
+    poc.extend_from_slice(&(2 + 7 * changes as u16).to_be_bytes());
+    for _ in 0..changes {
+        poc.extend_from_slice(&[0, 0, 0, 1, 33, 0, 0]);
+    }
+    poc
+}
+
+fn sots(data: &[u8]) -> Vec<usize> {
+    data.windows(2)
+        .enumerate()
+        .filter(|(_, w)| *w == [0xFF, 0x90])
+        .map(|(i, _)| i)
+        .collect()
+}
+
+fn with_main_poc(data: &[u8], changes: usize) -> Vec<u8> {
+    let sot = sots(data)[0];
+    [&data[..sot], &poc_of(changes), &data[sot..]].concat()
+}
+
+fn with_tile_part_poc(data: &[u8], tile_part: usize, changes: usize) -> Vec<u8> {
+    let sot = sots(data)[tile_part];
+    let poc = poc_of(changes);
+    let mut patched = [&data[..sot + 12], &poc, &data[sot + 12..]].concat();
+    let psot = u32::from_be_bytes(patched[sot + 6..sot + 10].try_into().unwrap());
+    patched[sot + 6..sot + 10].copy_from_slice(&(psot + poc.len() as u32).to_be_bytes());
+    patched
+}
+
+fn allocated_past_the_count(plain: &[u8], with_poc: &[u8]) -> u64 {
+    let measure = |data: &[u8]| {
+        let mut budget = Budget::new(u64::MAX);
+        let (_, total) = allocated_while(|| {
+            j2k::j2k_decode_with_budget(data, 0, &mut budget).unwrap();
+        });
+        (total as u64, budget.used())
+    };
+    let (plain_total, plain_counted) = measure(plain);
+    let (total, counted) = measure(with_poc);
+    (total - plain_total).saturating_sub(counted - plain_counted)
+}
+
+#[test]
+fn a_poc_allocates_its_changes_and_volumes_at_the_size_counted() {
+    let change = std::mem::size_of::<PocChange>() as u64;
+    let data = fixture("rgb_lossless.j2k");
+    let changes = 1025;
+    let uncounted = allocated_past_the_count(&data, &with_main_poc(&data, changes));
+    eprintln!("main POC of {changes} changes: {uncounted} bytes allocated past the count");
+    assert!(
+        uncounted <= changes as u64 * change + 256,
+        "{uncounted} bytes"
+    );
+
+    let data = fixture("tile_parts.j2k");
+    let (first, second) = (1000, 100);
+    let poc = with_tile_part_poc(&with_tile_part_poc(&data, 1, second), 0, first);
+    let uncounted = allocated_past_the_count(&data, &poc);
+    eprintln!(
+        "tile POC of {first} and {second} changes: {uncounted} bytes allocated past the count"
+    );
+    let read_then_joined = (first + second + first + second) as u64 * change;
+    assert!(uncounted <= read_then_joined + 256, "{uncounted} bytes");
+}

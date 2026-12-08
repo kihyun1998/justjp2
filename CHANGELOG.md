@@ -17,16 +17,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `decode` reads RGN (A.6.3) and scales a Maxshift region of interest back
   as Annex H.1 says. Only the Maxshift style of Part 1 is read; any other
   is `Jp2Error::UnsupportedFeature`.
+- `decode` reads POC (A.6.6) in the main header and in tile-part headers,
+  and reads each tile's packets in its progression order volumes (B.12.2),
+  each volume skipping the packets earlier ones gave. A tile's POC, which
+  may be spread over its tile-part headers, replaces the main header's, and
+  a POC replaces COD's progression order. Each POC change is checked
+  against Table A.32 where it is read, used or not, and a CEpoc of 0 is
+  256 whether it takes one byte or two. A POC tile whose body ends between
+  two packets decodes from the packets it has, the rest being empty, as
+  B.12.3 lets its last volume be incomplete; a tile without POC whose body
+  ends early is still an error.
 
 ### Changed
 
 - The colour transform over components whose COC gives them different
   wavelet transforms is `Jp2Error::InvalidData`, and so is a `reduce` above
   any one component's decomposition levels.
-- `tcd::TileCoding` keeps the tile's layers, progression order, SOP, EPH
-  and colour transform, and a `tcd::ComponentCoding` per component with its
+- `tcd::TileCoding` keeps the tile's layers, progression order volumes
+  (`progressions`, in place of `prog_order`), whether they come from a POC
+  (`from_poc`), SOP, EPH and colour
+  transform, and a `tcd::ComponentCoding` per component with its
   levels, code-block size and style, precinct exponents, transform,
   quantization and ROI shift.
+- `pi::packet_order` takes the tile's progression order volumes
+  (`pi::Progression`) in place of one order; `pi::packet_count` counts the
+  packets it would give.
+- `j2k::J2kHeader` keeps the main header's POC (`poc`), and
+  `marker::read_poc`, `marker::PocMarker` and `marker::PocChange` are added.
 - `j2k::J2kHeader` keeps the main header's COC and RGN markers (`coc`,
   `rgn`), unchecked as its COD is, so `j2k::j2k_read_header` returns a COC or
   RGN that `decode` refuses; `marker::read_coc`, `marker::read_rgn`,
