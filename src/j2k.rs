@@ -5,13 +5,16 @@
 //! [`tcd::decode_tile`] and places it in the image.
 //!
 //! What is read: any number of tiles, each in any number of tile-parts,
-//! with COD and QCD in the main header or in a tile's first tile-part
-//! header; the reversible 5/3 transform without quantization, with or without
+//! with COD, COC, QCD, QCC and RGN in the main header or in a tile's first
+//! tile-part header, each component coded and quantized as its own COC and
+//! QCC say where it has them; the reversible 5/3 transform without
+//! quantization, with or without
 //! the reversible colour transform, or the irreversible 9/7 transform with
 //! derived or expounded scalar quantization, with or without the irreversible
 //! colour transform; all five progression orders, any precinct sizes, SOP and
 //! EPH markers, any number of layers and every code-block style flag of
-//! Part 1; any sub-sampling of components and any image and tile offsets.
+//! Part 1; any sub-sampling of components and any image and tile offsets;
+//! a region of interest by the Maxshift method.
 //! Anything else T.800 allows is refused with
 //! [`Jp2Error::UnsupportedFeature`]; what it does not allow, such as a
 //! quantization style the transform does not take, is
@@ -25,12 +28,14 @@ use crate::marker::*;
 use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
 use crate::t1::{CblkStyle, T1};
-use crate::t2::PacketSyntax;
-use crate::tcd::{self, Quantization, Rect, TileCoding, TileComponent, DEFAULT_PRECINCT_EXP};
+use crate::tcd::{
+    self, ComponentCoding, Quantization, Rect, TileCoding, TileComponent, DEFAULT_PRECINCT_EXP,
+};
 use crate::types::ProgOrder;
 use crate::{Component, Image, DEFAULT_LIMIT};
 
-/// J2K codestream header information (parsed from SIZ, COD, QCD and QCC).
+/// J2K codestream header information (parsed from SIZ, COD, COC, QCD, QCC
+/// and RGN).
 #[derive(Debug, Clone)]
 pub struct J2kHeader {
     pub siz: SizMarker,
@@ -39,6 +44,12 @@ pub struct J2kHeader {
     /// The main header's QCC markers, by the index of the component each
     /// one is for.
     pub qcc: BTreeMap<u16, QcdMarker>,
+    /// The main header's COC markers, by the index of the component each
+    /// one is for.
+    pub coc: BTreeMap<u16, CocMarker>,
+    /// The main header's RGN markers, by the index of the component each
+    /// one is for.
+    pub rgn: BTreeMap<u16, RgnMarker>,
 }
 
 const MAX_PRECISION: u32 = 30;
@@ -54,7 +65,8 @@ pub fn j2k_decode(data: &[u8]) -> Result<Image> {
 /// `ceil(width / 2^reduce)` × `ceil(height / 2^reduce)` on its grid.
 ///
 /// # Errors
-/// `InvalidData` when `reduce` exceeds the decomposition levels of a tile;
+/// `InvalidData` when `reduce` exceeds the decomposition levels of a
+/// tile-component;
 /// `LimitExceeded` when the decode would allocate more than
 /// [`DEFAULT_LIMIT`] bytes, counted as
 /// [`decode_with_limit`](crate::decode_with_limit) counts them.
@@ -120,23 +132,19 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
                 }
             })
             .collect();
-        let own = tile.cod.is_some() || tile.qcd.is_some() || !tile.qcc.is_empty();
+        let own = tile.cod.is_some()
+            || tile.qcd.is_some()
+            || !tile.qcc.is_empty()
+            || !tile.coc.is_empty()
+            || !tile.rgn.is_empty();
         let tile_own;
         let coding = if own {
-            tile_own = tile_coding(
-                tile.cod.as_ref().unwrap_or(&header.cod),
-                &quantization_markers(&header, tile.qcd.as_ref(), &tile.qcc, budget)?,
-                budget,
-            )?;
+            tile_own = tile_coding(&header, Some(tile), budget)?;
             &tile_own
         } else {
             match &main_coding {
                 Some(coding) => coding,
-                None => main_coding.insert(tile_coding(
-                    &header.cod,
-                    &quantization_markers(&header, None, &BTreeMap::new(), budget)?,
-                    budget,
-                )?),
+                None => main_coding.insert(tile_coding(&header, None, budget)?),
             }
         };
         let decoded = tcd::decode_tile(
@@ -193,7 +201,9 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
     })
 }
 
-/// Read just the J2K header (SIZ, COD, QCD and QCC) without decoding tile data.
+/// Read just the J2K main header (SIZ, COD, COC, QCD, QCC and RGN) without
+/// decoding tile data. The segments are read, not checked: a COD, COC or RGN
+/// that `j2k_decode` refuses is returned as it is.
 pub fn j2k_read_header(data: &[u8]) -> Result<J2kHeader> {
     let mut reader = SliceReader::new(data);
     read_main_header(&mut reader).map(|(header, _, _)| header)
@@ -243,60 +253,83 @@ fn reduced(rect: Rect, reduce: u32) -> Rect {
     tcd::resolution_rect(rect, reduce, 0)
 }
 
-fn quantization_markers<'a>(
-    header: &'a J2kHeader,
-    tile_qcd: Option<&'a QcdMarker>,
-    tile_qcc: &'a BTreeMap<u16, QcdMarker>,
+fn tile_coding(
+    header: &J2kHeader,
+    tile: Option<&TileData>,
     budget: &mut Budget,
-) -> Result<Vec<&'a QcdMarker>> {
-    budget.charge::<&QcdMarker>(u64::from(header.siz.num_comps))?;
-    Ok((0..header.siz.num_comps)
-        .map(|i| {
-            tile_qcc
-                .get(&i)
-                .or(tile_qcd)
-                .or(header.qcc.get(&i))
-                .unwrap_or(&header.qcd)
-        })
-        .collect())
+) -> Result<TileCoding> {
+    let tile_cod = tile.and_then(|t| t.cod.as_ref());
+    let cod = tile_cod.unwrap_or(&header.cod);
+    let tile_style = tile_cod.map(CodMarker::component_style);
+    let main_style = header.cod.component_style();
+    let none = TileData::default();
+    let tile = tile.unwrap_or(&none);
+
+    let num_comps = header.siz.num_comps;
+    budget.charge::<ComponentCoding>(u64::from(num_comps))?;
+    let mut components = Vec::with_capacity(usize::from(num_comps));
+    for i in 0..num_comps {
+        let style = tile
+            .coc
+            .get(&i)
+            .or(tile_style.as_ref())
+            .or(header.coc.get(&i))
+            .unwrap_or(&main_style);
+        let qcd = tile
+            .qcc
+            .get(&i)
+            .or(tile.qcd.as_ref())
+            .or(header.qcc.get(&i))
+            .unwrap_or(&header.qcd);
+        let shift = tile
+            .rgn
+            .get(&i)
+            .or(header.rgn.get(&i))
+            .map_or(0, |rgn| rgn.shift);
+        components.push(component_coding(style, qcd, shift, budget)?);
+    }
+    Ok(TileCoding {
+        num_layers: u32::from(cod.num_layers),
+        prog_order: ProgOrder::from_u8(cod.prog_order).ok_or_else(|| {
+            Jp2Error::InvalidData(format!("COD: progression order {}", cod.prog_order))
+        })?,
+        sop: cod.coding_style & 0x02 != 0,
+        eph: cod.coding_style & 0x04 != 0,
+        use_mct: cod.mct == 1,
+        components,
+    })
 }
 
-fn tile_coding(cod: &CodMarker, qcds: &[&QcdMarker], budget: &mut Budget) -> Result<TileCoding> {
-    let num_decomp = u32::from(cod.num_decomp);
-    let precinct_exps = if cod.coding_style & 0x01 != 0 {
-        cod.precinct_sizes
+fn component_coding(
+    style: &CocMarker,
+    qcd: &QcdMarker,
+    roi_shift: u8,
+    budget: &mut Budget,
+) -> Result<ComponentCoding> {
+    let num_decomp = u32::from(style.num_decomp);
+    budget.charge::<(u32, u32)>(u64::from(num_decomp) + 1)?;
+    let precinct_exps = if style.coding_style & 0x01 != 0 {
+        style
+            .precinct_sizes
             .iter()
             .map(|&b| (u32::from(b & 0x0F), u32::from(b >> 4)))
             .collect()
     } else {
         vec![(DEFAULT_PRECINCT_EXP, DEFAULT_PRECINCT_EXP); num_decomp as usize + 1]
     };
-    budget.charge::<Quantization>(qcds.len() as u64)?;
-    let mut quantization = Vec::with_capacity(qcds.len());
-    for qcd in qcds {
-        check_quantization(cod, qcd)?;
-        quantization.push(Quantization {
+    check_quantization(style.transform, qcd)?;
+    Ok(ComponentCoding {
+        num_decomp,
+        cblk_w_exp: u32::from(style.cblk_width_exp) + 2,
+        cblk_h_exp: u32::from(style.cblk_height_exp) + 2,
+        precinct_exps,
+        cblk_style: CblkStyle::from_bits_truncate(style.cblk_style),
+        reversible: style.transform == 1,
+        quantization: Quantization {
             guard_bits: u32::from(qcd.quant_style >> 5),
             step_sizes: step_sizes(qcd, num_decomp, budget)?,
-        });
-    }
-    Ok(TileCoding {
-        num_decomp,
-        cblk_w_exp: u32::from(cod.cblk_width_exp) + 2,
-        cblk_h_exp: u32::from(cod.cblk_height_exp) + 2,
-        num_layers: u32::from(cod.num_layers),
-        prog_order: ProgOrder::from_u8(cod.prog_order).ok_or_else(|| {
-            Jp2Error::InvalidData(format!("COD: progression order {}", cod.prog_order))
-        })?,
-        precinct_exps,
-        packet_syntax: PacketSyntax {
-            sop: cod.coding_style & 0x02 != 0,
-            eph: cod.coding_style & 0x04 != 0,
-            cblk_style: CblkStyle::from_bits_truncate(cod.cblk_style),
         },
-        reversible: cod.transform == 1,
-        use_mct: cod.mct == 1,
-        quantization,
+        roi_shift: u32::from(roi_shift),
     })
 }
 
@@ -348,6 +381,8 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
     let mut cod: Option<CodMarker> = None;
     let mut qcd: Option<QcdMarker> = None;
     let mut qcc = BTreeMap::new();
+    let mut coc = BTreeMap::new();
+    let mut rgn = BTreeMap::new();
     let mut others = Vec::new();
     let mut stop = 0;
 
@@ -357,11 +392,11 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
             SIZ => siz = Some(read_siz(reader)?),
             COD => cod = Some(read_cod(reader)?),
             QCD => qcd = Some(read_qcd(reader)?),
-            QCC => {
-                let siz = siz
-                    .as_ref()
-                    .ok_or_else(|| Jp2Error::InvalidData("QCC before SIZ".to_string()))?;
-                read_qcc_into(reader, siz, &mut qcc)?;
+            QCC | COC | RGN => {
+                let siz = siz.as_ref().ok_or_else(|| {
+                    Jp2Error::InvalidData(format!("marker 0x{marker:04X} before SIZ"))
+                })?;
+                read_per_component(reader, marker, siz, &mut qcc, &mut coc, &mut rgn)?;
             }
             SOT | SOD | EOC => {
                 stop = marker;
@@ -378,24 +413,60 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
     let cod = cod.ok_or_else(|| Jp2Error::InvalidData("missing COD marker".to_string()))?;
     let qcd = qcd.ok_or_else(|| Jp2Error::InvalidData("missing QCD marker".to_string()))?;
 
-    Ok((J2kHeader { siz, cod, qcd, qcc }, others, stop))
+    Ok((
+        J2kHeader {
+            siz,
+            cod,
+            qcd,
+            qcc,
+            coc,
+            rgn,
+        },
+        others,
+        stop,
+    ))
 }
 
-fn read_qcc_into(
+fn read_per_component(
     reader: &mut SliceReader,
+    marker: u16,
     siz: &SizMarker,
     qcc: &mut BTreeMap<u16, QcdMarker>,
+    coc: &mut BTreeMap<u16, CocMarker>,
+    rgn: &mut BTreeMap<u16, RgnMarker>,
 ) -> Result<()> {
-    let (comp, marker) = read_qcc(reader, siz.num_comps)?;
+    match marker {
+        QCC => {
+            let (comp, read) = read_qcc(reader, siz.num_comps)?;
+            keep_for_component(qcc, comp, read, siz, "QCC")
+        }
+        COC => {
+            let (comp, read) = read_coc(reader, siz.num_comps)?;
+            keep_for_component(coc, comp, read, siz, "COC")
+        }
+        _ => {
+            let (comp, read) = read_rgn(reader, siz.num_comps)?;
+            keep_for_component(rgn, comp, read, siz, "RGN")
+        }
+    }
+}
+
+fn keep_for_component<T>(
+    kept: &mut BTreeMap<u16, T>,
+    comp: u16,
+    marker: T,
+    siz: &SizMarker,
+    name: &str,
+) -> Result<()> {
     if usize::from(comp) >= siz.comps.len() {
         return Err(Jp2Error::InvalidData(format!(
-            "QCC for component {comp} of {}",
+            "{name} for component {comp} of {}",
             siz.comps.len()
         )));
     }
-    if qcc.insert(comp, marker).is_some() {
+    if kept.insert(comp, marker).is_some() {
         return Err(Jp2Error::InvalidData(format!(
-            "a second QCC for component {comp} in one header"
+            "a second {name} for component {comp} in one header"
         )));
     }
     Ok(())
@@ -418,8 +489,6 @@ fn unsupported(what: impl Into<String>) -> Jp2Error {
 fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
     for &marker in others {
         match marker {
-            COC => return Err(unsupported("COC marker (per-component coding style)")),
-            RGN => return Err(unsupported("RGN marker (region of interest)")),
             POC => return Err(unsupported("POC marker (progression order change)")),
             PPM => return Err(unsupported("PPM marker (packed packet headers)")),
             TLM | PLM | CRG | COM => {}
@@ -480,7 +549,23 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
             )));
         }
     }
-    check_coding(&siz.comps, &header.cod)
+    check_coding(&siz.comps, &header.cod)?;
+    check_per_component(&header.coc, &header.rgn)
+}
+
+fn check_per_component(
+    coc: &BTreeMap<u16, CocMarker>,
+    rgn: &BTreeMap<u16, RgnMarker>,
+) -> Result<()> {
+    coc.values().try_for_each(check_coc)?;
+    rgn.values().try_for_each(check_rgn)
+}
+
+fn check_rgn(rgn: &RgnMarker) -> Result<()> {
+    if rgn.style != 0 {
+        return Err(unsupported(format!("RGN: ROI style {}", rgn.style)));
+    }
+    Ok(())
 }
 
 fn check_coding(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
@@ -492,7 +577,7 @@ fn check_coding(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
 fn check_cod(cod: &CodMarker) -> Result<()> {
     if cod.coding_style & !0x07 != 0 {
         return Err(unsupported(format!(
-            "coding style 0x{:02X}",
+            "COD: coding style 0x{:02X}",
             cod.coding_style
         )));
     }
@@ -511,50 +596,64 @@ fn check_cod(cod: &CodMarker) -> Result<()> {
             cod.mct
         )));
     }
-    if cod.num_decomp > 32 {
-        return Err(Jp2Error::InvalidData(format!(
-            "COD: {} decomposition levels",
-            cod.num_decomp
+    check_component_style("COD", &cod.component_style())
+}
+
+fn check_coc(coc: &CocMarker) -> Result<()> {
+    if coc.coding_style & !0x01 != 0 {
+        return Err(unsupported(format!(
+            "COC: coding style 0x{:02X}",
+            coc.coding_style
         )));
     }
-    if cod.cblk_width_exp > 8
-        || cod.cblk_height_exp > 8
-        || cod.cblk_width_exp + cod.cblk_height_exp > 8
+    check_component_style("COC", coc)
+}
+
+fn check_component_style(name: &str, style: &CocMarker) -> Result<()> {
+    if style.num_decomp > 32 {
+        return Err(Jp2Error::InvalidData(format!(
+            "{name}: {} decomposition levels",
+            style.num_decomp
+        )));
+    }
+    if style.cblk_width_exp > 8
+        || style.cblk_height_exp > 8
+        || style.cblk_width_exp + style.cblk_height_exp > 8
     {
         return Err(Jp2Error::InvalidData(format!(
-            "COD: code-block size exponents {} and {}",
-            cod.cblk_width_exp, cod.cblk_height_exp
+            "{name}: code-block size exponents {} and {}",
+            style.cblk_width_exp, style.cblk_height_exp
         )));
     }
-    if cod.cblk_style & 0xC0 != 0 {
+    if style.cblk_style & 0xC0 != 0 {
         return Err(unsupported(format!(
-            "code-block style 0x{:02X}, outside ITU-T T.800",
-            cod.cblk_style
+            "{name}: code-block style 0x{:02X}, outside ITU-T T.800",
+            style.cblk_style
         )));
     }
-    if let Some(r) = cod
+    if let Some(r) = style
         .precinct_sizes
         .iter()
         .skip(1)
         .position(|&b| b & 0x0F == 0 || b >> 4 == 0)
     {
         return Err(Jp2Error::InvalidData(format!(
-            "COD: a precinct exponent of 0 at resolution {}",
+            "{name}: a precinct exponent of 0 at resolution {}",
             r + 1
         )));
     }
-    if cod.transform > 1 {
+    if style.transform > 1 {
         return Err(Jp2Error::InvalidData(format!(
-            "COD: wavelet transform {}",
-            cod.transform
+            "{name}: wavelet transform {}",
+            style.transform
         )));
     }
     Ok(())
 }
 
-fn check_quantization(cod: &CodMarker, qcd: &QcdMarker) -> Result<()> {
+fn check_quantization(transform: u8, qcd: &QcdMarker) -> Result<()> {
     let style = qcd.quant_style & 0x1F;
-    let transform = match (cod.transform, style) {
+    let transform = match (transform, style) {
         (1, 0) | (0, 1) | (0, 2) => return Ok(()),
         (1, _) => "reversible",
         _ => "irreversible 9/7",
@@ -595,10 +694,13 @@ fn check_colour_transform(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
     }
 }
 
+#[derive(Default)]
 struct TileData {
     cod: Option<CodMarker>,
     qcd: Option<QcdMarker>,
     qcc: BTreeMap<u16, QcdMarker>,
+    coc: BTreeMap<u16, CocMarker>,
+    rgn: BTreeMap<u16, RgnMarker>,
     body: Vec<u8>,
     parts: u32,
 }
@@ -611,15 +713,7 @@ fn read_tile_parts(
     budget: &mut Budget,
 ) -> Result<Vec<TileData>> {
     budget.charge::<TileData>(u64::from(num_tiles))?;
-    let mut tiles: Vec<TileData> = (0..num_tiles)
-        .map(|_| TileData {
-            cod: None,
-            qcd: None,
-            qcc: BTreeMap::new(),
-            body: Vec::new(),
-            parts: 0,
-        })
-        .collect();
+    let mut tiles: Vec<TileData> = (0..num_tiles).map(|_| TileData::default()).collect();
 
     loop {
         let sot_start = reader.tell() - 2;
@@ -661,13 +755,20 @@ fn read_tile_parts(
                     tile.cod = Some(cod);
                 }
                 QCD if tile.qcd.is_none() => tile.qcd = Some(read_qcd(reader)?),
-                QCC => read_qcc_into(reader, siz, &mut tile.qcc)?,
+                QCC | COC | RGN => read_per_component(
+                    reader,
+                    marker,
+                    siz,
+                    &mut tile.qcc,
+                    &mut tile.coc,
+                    &mut tile.rgn,
+                )?,
                 COD | QCD => {
                     return Err(Jp2Error::InvalidData(format!(
                         "a second marker 0x{marker:04X} in a tile-part header"
                     )))
                 }
-                COC | RGN | POC | PPT => {
+                POC | PPT => {
                     return Err(unsupported(format!(
                         "marker 0x{marker:04X} in a tile-part header"
                     )))
@@ -678,6 +779,9 @@ fn read_tile_parts(
                     )))
                 }
             }
+        }
+        if first {
+            check_per_component(&tile.coc, &tile.rgn)?;
         }
         let body_start = reader.tell();
 

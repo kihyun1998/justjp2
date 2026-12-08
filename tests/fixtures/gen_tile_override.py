@@ -36,19 +36,24 @@ def with_header_markers(tile_part, markers):
     return tile_part[:6] + struct.pack(">I", psot) + tile_part[10:12] + markers + tile_part[12:]
 
 
-a = open(sys.argv[1], "rb").read()
-b = open(sys.argv[2], "rb").read()
-header, _, _, a_start = main_header(a)
-_, b_cod, b_qcd, b_start = main_header(b)
-from_b = {int(i) for i in sys.argv[4].split(",")}
+def main():
+    a = open(sys.argv[1], "rb").read()
+    b = open(sys.argv[2], "rb").read()
+    header, _, _, a_start = main_header(a)
+    _, b_cod, b_qcd, b_start = main_header(b)
+    from_b = {int(i) for i in sys.argv[4].split(",")}
 
-parts_a = dict(tile_parts(a, a_start))
-parts_b = dict(tile_parts(b, b_start))
-out = bytearray(header)
-for tile in sorted(parts_a):
-    if tile in from_b:
-        out += with_header_markers(parts_b[tile], b_cod + b_qcd)
-    else:
-        out += parts_a[tile]
-out += b"\xff\xd9"
-open(sys.argv[3], "wb").write(out)
+    parts_a = dict(tile_parts(a, a_start))
+    parts_b = dict(tile_parts(b, b_start))
+    out = bytearray(header)
+    for tile in sorted(parts_a):
+        if tile in from_b:
+            out += with_header_markers(parts_b[tile], b_cod + b_qcd)
+        else:
+            out += parts_a[tile]
+    out += b"\xff\xd9"
+    open(sys.argv[3], "wb").write(out)
+
+
+if __name__ == "__main__":
+    main()

@@ -12,7 +12,7 @@ Read from the source and run, 2026-12-02; image offsets and sub-sampling with #6
 - Tile `i` is column `i % across`, row `i / across`; its rectangle is `max(XTOsiz + p·XTsiz, XOsiz)` to `min(XTOsiz + (p + 1)·XTsiz, Xsiz)` and likewise down (`j2k::tile_rect`, B-7 to B-10). Each component's rectangle is that divided by its sub-sampling factor with rounding up (`j2k::component_rect`, B-12). The tile decoder works on those rectangles, so the tile's position reaches the wavelet transform's parity and the position-led packet orders.
 - Each tile's samples are copied into the image at its tile-component rectangle less the image's component rectangle, both on the component grid; at a reduced resolution both are divided by `2^reduce` with rounding up first (see [reduced-resolution-decoding](reduced-resolution-decoding.md)). Rounding up each edge makes the tiles meet without a gap or overlap.
 - A tile may come in several tile-parts; their bodies are joined in `TPsot` order before its packets are read (see [codestream-framing](codestream-framing.md)). A tile with no tile-part is `InvalidData` (B.11: each tile has at least one).
-- Each tile has its own coding parameters: the main header's COD, QCD and QCC, or those of its first tile-part header (`j2k::tile_coding`).
+- Each tile has its own coding parameters: the main header's COD, COC, QCD, QCC and RGN, or those of its first tile-part header, by component as A.6.1 to A.6.5 give precedence (`j2k::tile_coding`).
 - There is no tiling encoder.
 - Image and tile offsets and sub-sampling are decoded (#6). The SIZ checks the tile rectangles rest on (B-3, B-4) are listed in [codestream-framing](codestream-framing.md).
 - Input bound: a zero tile size is `InvalidData`.

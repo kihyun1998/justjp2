@@ -20,7 +20,7 @@ use crate::error::{Jp2Error, Result};
 use crate::mct;
 use crate::pi::{self, PiComponent, PiResolution};
 use crate::quantize::{self, StepSize};
-use crate::t1::{to_signed, Orient, MAX_BITPLANES, T1};
+use crate::t1::{to_signed, CblkStyle, Orient, MAX_BITPLANES, T1};
 use crate::t2::{self, PacketSyntax, PrecinctBand};
 use crate::types::ProgOrder;
 
@@ -31,30 +31,43 @@ pub const DEFAULT_PRECINCT_EXP: u32 = 15;
 /// The coding parameters of a tile, as its codestream header gives them.
 #[derive(Debug, Clone)]
 pub struct TileCoding {
+    /// Number of quality layers.
+    pub num_layers: u32,
+    /// The progression order of the tile's packets.
+    pub prog_order: ProgOrder,
+    /// Scod bit 1: an SOP marker segment may precede each packet.
+    pub sop: bool,
+    /// Scod bit 2: an EPH marker follows each packet header.
+    pub eph: bool,
+    /// Whether the inverse colour transform applies to the first three
+    /// components: the RCT with the 5/3 transform, the ICT with the 9/7.
+    pub use_mct: bool,
+    /// The coding of each component of the tile, in component order.
+    pub components: Vec<ComponentCoding>,
+}
+
+/// The coding of one tile-component: its COC where one applies and its COD
+/// otherwise, its QCC or QCD, and its RGN.
+#[derive(Debug, Clone)]
+pub struct ComponentCoding {
     /// Number of decomposition levels, NL.
     pub num_decomp: u32,
     /// log2 of the nominal code-block width, xcb.
     pub cblk_w_exp: u32,
     /// log2 of the nominal code-block height, ycb.
     pub cblk_h_exp: u32,
-    /// Number of quality layers.
-    pub num_layers: u32,
-    /// The progression order of the tile's packets.
-    pub prog_order: ProgOrder,
     /// The precinct exponents (PPx, PPy) of each resolution level, from the
     /// NL·LL band up: `num_decomp + 1` pairs.
     pub precinct_exps: Vec<(u32, u32)>,
-    /// What COD says about SOP and EPH markers and the code-block style.
-    pub packet_syntax: PacketSyntax,
-    /// Whether the tile uses the reversible 5/3 transform; otherwise the
-    /// irreversible 9/7 transform with scalar quantization.
+    /// The code-block style.
+    pub cblk_style: CblkStyle,
+    /// Whether the component uses the reversible 5/3 transform; otherwise
+    /// the irreversible 9/7 transform with scalar quantization.
     pub reversible: bool,
-    /// Whether the inverse colour transform applies to the first three
-    /// components: the RCT with the 5/3 transform, the ICT with the 9/7.
-    pub use_mct: bool,
-    /// The quantization of each component of the tile, in component order:
-    /// its QCC where one applies, its QCD otherwise.
-    pub quantization: Vec<Quantization>,
+    /// Its quantization.
+    pub quantization: Quantization,
+    /// The Maxshift scaling value `s` of its RGN (T.800 A.6.3), 0 without one.
+    pub roi_shift: u32,
 }
 
 /// The quantization of one tile-component, as a QCD or QCC gives it.
@@ -196,6 +209,7 @@ struct Band {
     buf_y: u32,
     step: StepSize,
     max_bitplanes: u32,
+    roi_shift: u32,
 }
 
 #[derive(Debug)]
@@ -214,7 +228,11 @@ struct Resolution {
     geometry: Vec<Vec<PrecinctBandGeometry>>,
 }
 
-fn resolution_pi(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<(Rect, PiResolution)> {
+fn resolution_pi(
+    tile_comp: Rect,
+    coding: &ComponentCoding,
+    r: u32,
+) -> Result<(Rect, PiResolution)> {
     let res_rect = resolution_rect(tile_comp, coding.num_decomp, r);
     let (ppx, ppy) = *coding
         .precinct_exps
@@ -234,8 +252,7 @@ fn resolution_pi(tile_comp: Rect, coding: &TileCoding, r: u32) -> Result<(Rect, 
 
 fn build_resolution(
     tile_comp: Rect,
-    coding: &TileCoding,
-    quantization: &Quantization,
+    coding: &ComponentCoding,
     r: u32,
     (res_rect, pi): (Rect, PiResolution),
     budget: &mut Budget,
@@ -251,6 +268,7 @@ fn build_resolution(
     let cblk_w_exp = coding.cblk_w_exp.min(band_ppx);
     let cblk_h_exp = coding.cblk_h_exp.min(band_ppy);
 
+    let quantization = &coding.quantization;
     let step_and_bitplanes = |index: usize| -> Result<(StepSize, u32)> {
         let step = *quantization.step_sizes.get(index).ok_or_else(|| {
             Jp2Error::InvalidData(format!("QCD has no step size for sub-band {index}"))
@@ -273,6 +291,7 @@ fn build_resolution(
             buf_y: 0,
             step,
             max_bitplanes,
+            roi_shift: coding.roi_shift,
         }]
     } else {
         let lower = resolution_rect(tile_comp, nl, r - 1);
@@ -290,6 +309,7 @@ fn build_resolution(
                 buf_y: yob * lower.height(),
                 step,
                 max_bitplanes,
+                roi_shift: coding.roi_shift,
             });
         }
         bands
@@ -352,13 +372,20 @@ fn build_resolution(
 /// Decode one tile: `body` is the tile's packet data (the bodies of its
 /// tile-parts, in order), `tile` its rectangle on the reference grid,
 /// `components` the tile's components on their own grids, and `reduce` the
-/// number of finest resolution levels to discard, at most `coding.num_decomp`.
+/// number of finest resolution levels to discard, at most the `num_decomp`
+/// of every component's coding.
 /// What [`decode_with_limit`](crate::decode_with_limit) counts for a tile is
 /// charged to `budget` before it is allocated. `blocks` is the block
 /// decoder's workspace, kept from tile to tile.
 ///
 /// Returns each component's samples, row-major: the rectangle of resolution
 /// `num_decomp − reduce` of the tile-component (T.800 B-14).
+///
+/// # Errors
+/// `InvalidData` when `reduce` exceeds a component's decomposition levels,
+/// when `coding` does not hold one coding per component, or when the colour
+/// transform is over components of differing wavelet transforms (T.800
+/// Table A.17), besides what the packets and code-blocks hold.
 pub fn decode_tile(
     body: &[u8],
     tile: Rect,
@@ -368,20 +395,35 @@ pub fn decode_tile(
     budget: &mut Budget,
     blocks: &mut T1,
 ) -> Result<Vec<Vec<i32>>> {
-    let nl = coding.num_decomp;
-    let keep = nl.checked_sub(reduce).ok_or_else(|| {
-        Jp2Error::InvalidData(format!(
-            "reduce {reduce} is more than the {nl} decomposition levels of a tile"
-        ))
-    })?;
+    if coding.components.len() != components.len() {
+        return Err(Jp2Error::InvalidData(format!(
+            "coding for {} components in a tile of {}",
+            coding.components.len(),
+            components.len()
+        )));
+    }
+    for (c, comp_coding) in coding.components.iter().enumerate() {
+        let nl = comp_coding.num_decomp;
+        if reduce > nl {
+            return Err(Jp2Error::InvalidData(format!(
+                "reduce {reduce} is more than the {nl} decomposition levels of component {c} \
+                 in a tile"
+            )));
+        }
+    }
 
-    let levels = nl as usize + 1;
-    budget.charge_nested::<(Rect, PiResolution)>(components.len() as u64, levels as u64)?;
+    let levels: u64 = coding
+        .components
+        .iter()
+        .map(|c| u64::from(c.num_decomp) + 1)
+        .sum();
+    budget.charge::<(Rect, PiResolution)>(levels)?;
+    budget.charge::<Vec<(Rect, PiResolution)>>(components.len() as u64)?;
     let mut pis = Vec::with_capacity(components.len());
-    for comp in components {
-        let mut comp_pis = Vec::with_capacity(levels);
-        for r in 0..=nl {
-            comp_pis.push(resolution_pi(comp.rect(), coding, r)?);
+    for (comp, comp_coding) in components.iter().zip(&coding.components) {
+        let mut comp_pis = Vec::with_capacity(comp_coding.num_decomp as usize + 1);
+        for r in 0..=comp_coding.num_decomp {
+            comp_pis.push(resolution_pi(comp.rect(), comp_coding, r)?);
         }
         pis.push(comp_pis);
     }
@@ -399,80 +441,82 @@ pub fn decode_tile(
         )));
     }
 
-    if coding.quantization.len() != components.len() {
-        return Err(Jp2Error::InvalidData(format!(
-            "quantization for {} components in a tile of {}",
-            coding.quantization.len(),
-            components.len()
-        )));
-    }
-    budget.charge_nested::<Resolution>(components.len() as u64, levels as u64)?;
+    budget.charge::<Resolution>(levels)?;
+    budget.charge::<Vec<Resolution>>(components.len() as u64)?;
     let mut resolutions = Vec::with_capacity(components.len());
-    for ((comp, comp_pis), quantization) in components.iter().zip(pis).zip(&coding.quantization) {
-        let mut comp_resolutions = Vec::with_capacity(levels);
+    for ((comp, comp_pis), comp_coding) in components.iter().zip(pis).zip(&coding.components) {
+        let mut comp_resolutions = Vec::with_capacity(comp_pis.len());
         for (pi, r) in comp_pis.into_iter().zip(0..) {
-            comp_resolutions.push(build_resolution(
-                comp.rect(),
-                coding,
-                quantization,
-                r,
-                pi,
-                budget,
-            )?);
+            comp_resolutions.push(build_resolution(comp.rect(), comp_coding, r, pi, budget)?);
         }
         resolutions.push(comp_resolutions);
     }
 
     read_packets(body, tile, components, coding, &mut resolutions, budget)?;
 
-    budget.charge::<Vec<i32>>(components.len() as u64)?;
-    let mut samples = Vec::with_capacity(components.len());
-    if coding.reversible {
-        for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
-            let out = resolution_rect(comp.rect(), nl, keep);
-            let kept = &comp_resolutions[..=keep as usize];
-            let mut buf = decode_code_blocks(out, kept, coding, budget, blocks)?;
+    budget.charge::<Decoded>(components.len() as u64)?;
+    let mut decoded = Vec::with_capacity(components.len());
+    for ((comp, comp_resolutions), comp_coding) in
+        components.iter().zip(&resolutions).zip(&coding.components)
+    {
+        let keep = comp_coding.num_decomp - reduce;
+        let out = resolution_rect(comp.rect(), comp_coding.num_decomp, keep);
+        let kept = &comp_resolutions[..=keep as usize];
+        let coefficients = decode_code_blocks(out, kept, comp_coding, budget, blocks)?;
+        decoded.push(if comp_coding.reversible {
+            let mut buf = coefficients;
             let mut scratch = InverseScratch::charged(out, keep, budget)?;
             dwt::dwt53_inverse_2d_at(&mut buf, out, keep, &mut scratch);
-            samples.push(buf);
-        }
-        if let [c0, c1, c2, ..] = samples.as_mut_slice() {
-            if coding.use_mct {
-                mct::rct_inverse(c0, c1, c2);
-            }
-        }
-    } else {
-        budget.charge::<Vec<f64>>(components.len() as u64)?;
-        let mut real = Vec::with_capacity(components.len());
-        for (comp, comp_resolutions) in components.iter().zip(&resolutions) {
-            let out = resolution_rect(comp.rect(), nl, keep);
-            let kept = &comp_resolutions[..=keep as usize];
-            let doubled = decode_code_blocks(out, kept, coding, budget, blocks)?;
-            let mut buf = dequantize(comp.precision, out, kept, &doubled, budget)?;
+            Decoded::Exact(buf)
+        } else {
+            let mut buf = dequantize(comp.precision, out, kept, &coefficients, budget)?;
             let mut scratch = InverseScratch::charged(out, keep, budget)?;
             dwt::dwt97_inverse_2d_at(&mut buf, out, keep, &mut scratch);
-            real.push(buf);
-        }
-        if let [c0, c1, c2, ..] = real.as_mut_slice() {
-            if coding.use_mct {
-                mct::ict_inverse(c0, c1, c2);
+            Decoded::Real(buf)
+        });
+    }
+
+    if coding.use_mct {
+        if let [first, second, third, ..] = decoded.as_mut_slice() {
+            match (first, second, third) {
+                (Decoded::Exact(c0), Decoded::Exact(c1), Decoded::Exact(c2)) => {
+                    mct::rct_inverse(c0, c1, c2)
+                }
+                (Decoded::Real(c0), Decoded::Real(c1), Decoded::Real(c2)) => {
+                    mct::ict_inverse(c0, c1, c2)
+                }
+                _ => {
+                    return Err(Jp2Error::InvalidData(
+                        "the colour transform over components of differing wavelet transforms"
+                            .to_string(),
+                    ))
+                }
             }
-        }
-        for comp in real {
-            budget.charge::<i32>(comp.len() as u64)?;
-            samples.push(
-                comp.into_iter()
-                    .map(|v| v.round_ties_even() as i32)
-                    .collect(),
-            );
         }
     }
 
-    for (comp, data) in components.iter().zip(samples.iter_mut()) {
-        level_shift_and_clip(data, comp.precision, comp.signed);
+    budget.charge::<Vec<i32>>(components.len() as u64)?;
+    let mut samples = Vec::with_capacity(components.len());
+    for (comp, decoded) in components.iter().zip(decoded) {
+        let mut data = match decoded {
+            Decoded::Exact(data) => data,
+            Decoded::Real(real) => {
+                budget.charge::<i32>(real.len() as u64)?;
+                real.into_iter()
+                    .map(|v| v.round_ties_even() as i32)
+                    .collect()
+            }
+        };
+        level_shift_and_clip(&mut data, comp.precision, comp.signed);
+        samples.push(data);
     }
 
     Ok(samples)
+}
+
+enum Decoded {
+    Exact(Vec<i32>),
+    Real(Vec<f64>),
 }
 
 fn read_packets(
@@ -504,9 +548,14 @@ fn read_packets(
         &comps,
         budget,
     )? {
+        let syntax = PacketSyntax {
+            sop: coding.sop,
+            eph: coding.eph,
+            cblk_style: coding.components[packet.comp as usize].cblk_style,
+        };
         let res = &mut resolutions[packet.comp as usize][packet.res as usize];
         let bands = &mut res.precincts[packet.precinct as usize];
-        pos += t2::read_packet(&body[pos..], packet.layer, bands, coding.packet_syntax)?;
+        pos += t2::read_packet(&body[pos..], packet.layer, bands, syntax)?;
     }
     Ok(())
 }
@@ -514,7 +563,7 @@ fn read_packets(
 fn decode_code_blocks(
     out: Rect,
     resolutions: &[Resolution],
-    coding: &TileCoding,
+    coding: &ComponentCoding,
     budget: &mut Budget,
     blocks: &mut T1,
 ) -> Result<Vec<i32>> {
@@ -570,7 +619,7 @@ fn decode_precinct_band(
     buf: &mut [i32],
     stride: usize,
     (res, band, precinct_band, place): (&Resolution, &Band, &PrecinctBand, &PrecinctBandGeometry),
-    coding: &TileCoding,
+    coding: &ComponentCoding,
     budget: &mut Budget,
     t1: &mut T1,
 ) -> Result<()> {
@@ -595,13 +644,13 @@ fn decode_precinct_band(
             }
             .intersect(&band.rect);
 
-            let numbps = band
-                .max_bitplanes
+            let numbps = (band.max_bitplanes + band.roi_shift)
                 .checked_sub(block.zero_bitplanes)
                 .ok_or_else(|| {
                     Jp2Error::InvalidData(format!(
                         "code-block with {} zero bit-planes in a sub-band of {}",
-                        block.zero_bitplanes, band.max_bitplanes
+                        block.zero_bitplanes,
+                        band.max_bitplanes + band.roi_shift
                     ))
                 })?;
             if numbps > MAX_BITPLANES {
@@ -616,9 +665,9 @@ fn decode_precinct_band(
                 &block.data,
                 block.num_passes,
                 band.orient,
-                0,
+                band.roi_shift,
                 numbps,
-                coding.packet_syntax.cblk_style,
+                coding.cblk_style,
                 &block.segments,
             )?;
             let w = area.width() as usize;
@@ -653,17 +702,14 @@ mod tests {
 
     #[test]
     fn resolution_origin_and_precinct_counts_follow_b_14_and_b_16() {
-        let coding = TileCoding {
+        let coding = ComponentCoding {
             num_decomp: 2,
             cblk_w_exp: 6,
             cblk_h_exp: 6,
-            num_layers: 1,
-            prog_order: ProgOrder::Pcrl,
             precinct_exps: vec![(3, 3), (3, 4), (4, 3)],
-            packet_syntax: PacketSyntax::default(),
+            cblk_style: CblkStyle::empty(),
             reversible: true,
-            use_mct: false,
-            quantization: vec![Quantization {
+            quantization: Quantization {
                 guard_bits: 2,
                 step_sizes: vec![
                     StepSize {
@@ -672,7 +718,8 @@ mod tests {
                     };
                     7
                 ],
-            }],
+            },
+            roi_shift: 0,
         };
         let tile_comp = Rect {
             x0: 13,

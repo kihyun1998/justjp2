@@ -243,3 +243,30 @@ fn a_missing_eph_is_invalid() {
         other => panic!("expected InvalidData, got {other:?}"),
     }
 }
+
+#[test]
+fn zero_bit_planes_reach_the_largest_mb_plus_the_largest_roi_shift() {
+    for zero_bitplanes in [38usize, 292] {
+        let header = format!("1 1 {}1 0 0 001", "0".repeat(zero_bitplanes));
+        let mut bands = vec![band(1, 1)];
+        read_packet(
+            &with_body(&header, &[0xAA]),
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+        )
+        .unwrap();
+        assert_eq!(bands[0].blocks[0].zero_bitplanes, zero_bitplanes as u32);
+    }
+    let header = format!("1 1 {}1 0 0 001", "0".repeat(293));
+    let mut bands = vec![band(1, 1)];
+    match read_packet(
+        &with_body(&header, &[0xAA]),
+        0,
+        &mut bands,
+        PacketSyntax::default(),
+    ) {
+        Err(Jp2Error::InvalidData(msg)) if msg.contains("more than 292 zero bit-planes") => {}
+        other => panic!("expected InvalidData, got {other:?}"),
+    }
+}

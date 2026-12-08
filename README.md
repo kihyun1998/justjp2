@@ -30,7 +30,9 @@ palette, component mapping or channel definition, is refused with
 codestream that breaks T.800 returns `Jp2Error::InvalidData`. The JP2
 colour specification is neither applied nor reported: samples come back as
 the codestream holds them, so an sYCC file returns Y, Cb and Cr.
-Progression order changes (POC) and per-component coding styles (COC) are
+Each component may be coded differently (COC), and a region of interest
+coded with the Maxshift method (RGN) is scaled back as T.800 Annex H says.
+Progression order changes (POC) and packed packet headers (PPM, PPT) are
 still to come.
 
 Sizes and counts read from the file are checked where they are read, so a
@@ -70,7 +72,8 @@ The limit counts every buffer whose size the headers set, through the
 image, tile, component, resolution, precinct and code-block counts and sizes
 they declare: the image's sample buffers, the list of tiles, each
 tile-component's sample buffers, its wavelet transform's working buffers and
-its records of resolutions, sub-bands and quantization steps, each
+its records of coding parameters, precinct sizes, resolutions, sub-bands and
+quantization steps, each
 precinct's records with the code-block records and tag trees of its
 sub-bands, each tile's list of packets, and the block decoder's workspace,
 kept for the whole decode and reallocated only when a code-block does not
@@ -82,8 +85,7 @@ records of the discarded resolutions are counted too, since they are built.
 
 Not counted: the input itself; what the decoder copies or reads from it,
 which grows with its length (each tile's packet data, each code-block's
-coded bytes and segment lengths, the marker segments); and a tile's precinct
-sizes, at most 33 pairs.
+coded bytes and segment lengths, the marker segments).
 
 How many samples `DEFAULT_LIMIT` takes depends on the coding, in both
 directions from the 2^28 samples of the cap it replaces: more at larger

@@ -19,7 +19,9 @@ use crate::marker::{EPH, SOP};
 use crate::t1::CblkStyle;
 use crate::tgt::TgtTree;
 
-const MAX_ZERO_BITPLANES: i32 = 37;
+const MAX_MB: i32 = 37;
+const MAX_ROI_SHIFT: i32 = 255;
+const MAX_ZERO_BITPLANES: i32 = MAX_MB + MAX_ROI_SHIFT;
 
 /// What the packets read so far said about one code-block.
 #[derive(Debug, Clone)]

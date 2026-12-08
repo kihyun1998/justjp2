@@ -31,7 +31,7 @@ Read from the source and run, 2026-12-02.
 - [packet-order](packet-order.md) — the order packets are read in; another progression changes nothing here but the iterator.
 - [tile-pipeline](tile-pipeline.md) — packets address code-blocks by precinct and band; the geometry there decides how many blocks each precinct band has, and a wrong count misreads every header after it.
 - [block-coding](block-coding.md) — the header carries zero bit-planes, which become the block's bit-plane count against Mb from QCD.
-- [codestream-framing](codestream-framing.md) — COD's SOP, EPH and code-block style bits set the body's syntax; PPM/PPT, which would move the headers out of it, are refused there.
+- [codestream-framing](codestream-framing.md) — COD's SOP and EPH bits and each component's code-block style, from its COC or COD, set the body's syntax; PPM/PPT, which would move the headers out of it, are refused there.
 - [reference-comparison](reference-comparison.md) — the fixture tests are what show a header misread.
 
 ## Known holes / open

@@ -473,8 +473,10 @@ impl T1 {
     /// `data` — encoded byte stream
     /// `num_passes` — total number of coding passes to decode
     /// `orient` — subband orientation
-    /// `roishift` — ROI bit shift (usually 0)
-    /// `numbps` — number of bit-planes coded for this block (Mb minus the zero bit-planes)
+    /// `roishift` — the Maxshift scaling value `s` of an RGN marker segment
+    /// (T.800 A.6.3), 0 without one
+    /// `numbps` — number of bit-planes coded for this block: `Mb + roishift`
+    /// (T.800 H-3) minus the zero bit-planes
     /// `cblksty` — code-block style flags; each is honoured
     /// `segments` — the byte length of each codeword segment of `data`, in
     /// order, where [`CblkStyle::terminates_after`] ends them; when it lists
@@ -483,10 +485,12 @@ impl T1 {
     /// The decoded values follow T.800 E.1.2.2 with r = 1/2: a coefficient
     /// whose every bit-plane was decoded is exact, and one whose lowest decoded
     /// bit-plane is `b > 0` is reconstructed half-way into the interval left
-    /// open below it.
+    /// open below it. With a `roishift` the coefficients are realigned first
+    /// as T.800 H.1 says: one of `2^roishift` or more is an ROI coefficient,
+    /// shifted down by `roishift`, and any other is background, kept.
     ///
     /// # Errors
-    /// `InvalidData` when `numbps + roishift` exceeds [`MAX_BITPLANES`], the most a
+    /// `InvalidData` when `numbps` exceeds [`MAX_BITPLANES`], the most a
     /// sign-magnitude `i32` sample can carry with the half-step this needs.
     #[allow(clippy::too_many_arguments)]
     pub fn decode_cblk(
@@ -535,10 +539,9 @@ impl T1 {
         if num_passes == 0 || numbps == 0 {
             return Ok(());
         }
-        if numbps.saturating_add(roishift) > MAX_BITPLANES {
+        if numbps > MAX_BITPLANES {
             return Err(Jp2Error::InvalidData(format!(
-                "code-block has {} bit-planes, more than {MAX_BITPLANES}",
-                numbps.saturating_add(roishift)
+                "code-block has {numbps} bit-planes, more than {MAX_BITPLANES}"
             )));
         }
 
@@ -558,7 +561,7 @@ impl T1 {
         let mut order = std::mem::take(&mut self.order);
         self.stripe_order_into(&mut order);
         let mut passtype: u8 = 2;
-        let mut bpno = roishift + numbps - 1;
+        let mut bpno = numbps - 1;
 
         for p in 0..num_passes {
             let raw = cblksty.is_raw(p);
@@ -602,6 +605,11 @@ impl T1 {
             }
         }
         self.order = order;
+        if roishift > 0 {
+            for d in &mut self.data {
+                *d = (*d & (1 << 31)) | realign_roi(*d & 0x7FFF_FFFF, roishift);
+            }
+        }
         Ok(())
     }
 
@@ -881,6 +889,20 @@ impl T1 {
         if mqc.decode(ctx) != 0 {
             self.dec_newly_significant(mqc, bpno, x, y);
         }
+    }
+}
+
+fn realign_roi(doubled: u32, shift: u32) -> u32 {
+    if doubled == 0 {
+        return 0;
+    }
+    let lowest = doubled.trailing_zeros();
+    if lowest > shift {
+        doubled >> shift
+    } else if let Some(roi @ 1..) = doubled.checked_shr(shift + 1) {
+        roi << 1 | 1
+    } else {
+        doubled
     }
 }
 

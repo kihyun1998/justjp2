@@ -351,13 +351,7 @@ fn informational_markers_are_skipped() {
 
 #[test]
 fn markers_that_change_decoding_are_refused() {
-    for (code, named) in [
-        (COC, "COC"),
-        (RGN, "RGN"),
-        (POC, "POC"),
-        (PPM, "PPM"),
-        (0xFF50, "0xFF50"),
-    ] {
+    for (code, named) in [(POC, "POC"), (PPM, "PPM"), (0xFF50, "0xFF50")] {
         let mut bytes = code.to_be_bytes().to_vec();
         bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
         let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
@@ -717,19 +711,22 @@ fn tile_part_headers_follow_figures_a4_and_a5() {
         "marker 0xFF52 in a tile-part header other than the first",
     );
     assert_invalid(
-        &in_tile_part_header(&data, 0, &[cod_marker.clone(), cod_marker].concat()),
+        &in_tile_part_header(&data, 0, &[cod_marker.clone(), cod_marker.clone()].concat()),
         "a second marker 0xFF52",
     );
     assert_invalid(
         &in_tile_part_header(&data, 1, &as_qcc(segment_bytes(&data, QCD), 0)),
         "marker 0xFF5D in a tile-part header other than the first",
     );
-    for (code, named) in [
-        (COC, "0xFF53"),
-        (RGN, "0xFF5E"),
-        (POC, "0xFF5F"),
-        (PPT, "0xFF61"),
-    ] {
+    assert_invalid(
+        &in_tile_part_header(&data, 1, &as_coc(&cod_marker, 0)),
+        "marker 0xFF53 in a tile-part header other than the first",
+    );
+    assert_invalid(
+        &in_tile_part_header(&data, 1, &rgn(0, 0, 3)),
+        "marker 0xFF5E in a tile-part header other than the first",
+    );
+    for (code, named) in [(POC, "0xFF5F"), (PPT, "0xFF61")] {
         let mut bytes = code.to_be_bytes().to_vec();
         bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
         assert_unsupported(&in_tile_part_header(&data, 0, &bytes), named);
@@ -871,22 +868,24 @@ fn a_tile_part_qcc_overrides_the_tile_part_qcd() {
 }
 
 #[test]
-fn a_qcc_outside_the_components_or_repeated_is_invalid() {
+fn a_qcc_coc_or_rgn_outside_the_components_or_repeated_is_invalid() {
     let data = fixture("gray_lossless.j2k");
-    let good = segment_bytes(&data, QCD);
+    let qcd = segment_bytes(&data, QCD);
+    let cod = segment_bytes(&data, COD);
+    assert_outside_or_repeated_is_invalid(&data, "QCC", |comp| as_qcc(qcd, comp));
+    assert_outside_or_repeated_is_invalid(&data, "COC", |comp| as_coc(cod, comp));
+    assert_outside_or_repeated_is_invalid(&data, "RGN", |comp| rgn(comp, 0, 3));
+}
+
+fn assert_outside_or_repeated_is_invalid(data: &[u8], name: &str, segment: impl Fn(u8) -> Vec<u8>) {
     assert_invalid(
-        &insert_before(&data, QCD, &as_qcc(good, 1)),
-        "QCC for component 1 of 1",
+        &insert_before(data, QCD, &segment(1)),
+        &format!("{name} for component 1 of 1"),
     );
-    let twice = [as_qcc(good, 0), as_qcc(good, 0)].concat();
-    assert_invalid(
-        &insert_before(&data, QCD, &twice),
-        "a second QCC for component 0",
-    );
-    assert_invalid(
-        &in_tile_part_header(&data, 0, &twice),
-        "a second QCC for component 0",
-    );
+    let twice = [segment(0), segment(0)].concat();
+    let second = format!("a second {name} for component 0");
+    assert_invalid(&insert_before(data, QCD, &twice), &second);
+    assert_invalid(&in_tile_part_header(data, 0, &twice), &second);
 }
 
 #[test]
@@ -902,4 +901,314 @@ fn rpcl_and_pcrl_over_a_factor_not_a_power_of_two_are_invalid() {
         );
     }
     assert!(j2k::j2k_decode(&data).is_ok());
+}
+
+fn as_coc(cod: &[u8], comp: u8) -> Vec<u8> {
+    let len = u16::from_be_bytes([cod[2], cod[3]]) - 3;
+    [
+        &COC.to_be_bytes()[..],
+        &len.to_be_bytes(),
+        &[comp, cod[4] & 0x01],
+        &cod[9..],
+    ]
+    .concat()
+}
+
+fn with_byte(segment: &[u8], at: usize, value: u8) -> Vec<u8> {
+    let mut patched = segment.to_vec();
+    patched[at] = value;
+    patched
+}
+
+const COD_LEVELS: usize = 9;
+const COC_LEVELS: usize = 6;
+const THREE_LEVELS_ERROR: &str = "QCD: 7 exponents for 10 sub-bands";
+
+#[test]
+fn coc_reads_a_component_index_of_two_bytes_from_257_components() {
+    let bytes = [0x00, 0x0A, 0x01, 0x2C, 0x00, 0x03, 0x02, 0x01, 0x05, 0x00];
+    let mut reader = SliceReader::new(&bytes);
+    let (comp, coc) = read_coc(&mut reader, 300).unwrap();
+    assert_eq!(
+        (
+            comp,
+            coc.coding_style,
+            coc.num_decomp,
+            coc.cblk_width_exp,
+            coc.cblk_height_exp,
+            coc.cblk_style,
+            coc.transform
+        ),
+        (300, 0, 3, 2, 1, 5, 0)
+    );
+    assert_eq!(reader.remaining(), 0);
+    let bytes = [
+        0x00, 0x0B, 0x02, 0x01, 0x01, 0x04, 0x04, 0x00, 0x01, 0x77, 0x88,
+    ];
+    let mut reader = SliceReader::new(&bytes);
+    let (comp, coc) = read_coc(&mut reader, 256).unwrap();
+    assert_eq!((comp, coc.precinct_sizes), (2, vec![0x77, 0x88]));
+    assert_eq!(reader.remaining(), 0);
+}
+
+#[test]
+fn a_main_coc_overrides_the_main_cod() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, COD).to_vec();
+    let broken = with_segment(&data, COD, &with_byte(&good, COD_LEVELS, 3));
+    assert_invalid(&broken, THREE_LEVELS_ERROR);
+    assert_eq!(
+        samples(&insert_before(&broken, QCD, &as_coc(&good, 0))),
+        samples(&data)
+    );
+    assert_eq!(
+        samples(&in_tile_part_header(&broken, 0, &as_coc(&good, 0))),
+        samples(&data)
+    );
+}
+
+#[test]
+fn reduce_beyond_the_levels_of_any_component_is_invalid() {
+    let data = fixture("coc.j2k");
+    assert!(j2k::j2k_decode_with_reduce(&data, 1).is_ok());
+    match j2k::j2k_decode_with_reduce(&data, 2) {
+        Err(Jp2Error::InvalidData(msg))
+            if msg.contains("reduce 2 is more than the 1 decomposition levels of component 2") => {}
+        other => panic!("expected InvalidData, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_tile_part_cod_overrides_a_main_coc() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, COD).to_vec();
+    let broken = insert_before(&data, QCD, &with_byte(&as_coc(&good, 0), COC_LEVELS, 3));
+    assert_invalid(&broken, THREE_LEVELS_ERROR);
+    assert_eq!(
+        samples(&in_tile_part_header(&broken, 0, &good)),
+        samples(&data)
+    );
+}
+
+#[test]
+fn a_tile_part_coc_overrides_the_tile_part_cod_in_either_order() {
+    let data = fixture("gray_lossless.j2k");
+    let good = segment_bytes(&data, COD).to_vec();
+    let broken = with_byte(&good, COD_LEVELS, 3);
+    assert_invalid(&in_tile_part_header(&data, 0, &broken), THREE_LEVELS_ERROR);
+    let coc = as_coc(&good, 0);
+    for markers in [[&broken[..], &coc].concat(), [&coc[..], &broken].concat()] {
+        assert_eq!(
+            samples(&in_tile_part_header(&data, 0, &markers)),
+            samples(&data)
+        );
+    }
+}
+
+#[test]
+fn a_coc_overrides_only_the_component_it_names() {
+    let data = fixture("rgb_lossless.j2k");
+    let good = segment_bytes(&data, COD).to_vec();
+    let broken = with_byte(&as_coc(&good, 1), COC_LEVELS, 3);
+    assert_invalid(&insert_before(&data, QCD, &broken), THREE_LEVELS_ERROR);
+    let with_good_first = [as_coc(&good, 0), broken].concat();
+    assert_invalid(
+        &insert_before(&data, QCD, &with_good_first),
+        THREE_LEVELS_ERROR,
+    );
+    let others = [as_coc(&good, 0), as_coc(&good, 2)].concat();
+    assert_eq!(samples(&insert_before(&data, QCD, &others)), samples(&data));
+}
+
+#[test]
+fn a_tile_part_coc_overrides_only_the_component_it_names() {
+    let data = fixture("rgb_lossless.j2k");
+    let good = segment_bytes(&data, COD).to_vec();
+    let broken = with_byte(&as_coc(&good, 1), COC_LEVELS, 3);
+    let with_good_first = [as_coc(&good, 0), broken].concat();
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &with_good_first),
+        THREE_LEVELS_ERROR,
+    );
+    let others = [as_coc(&good, 0), as_coc(&good, 2)].concat();
+    assert_eq!(
+        samples(&in_tile_part_header(&data, 0, &others)),
+        samples(&data)
+    );
+}
+
+#[test]
+fn an_rgn_shifts_only_the_component_it_names() {
+    let data = fixture("rgb_lossless.j2k");
+    let past_the_ceiling = [rgn(0, 0, 0), rgn(1, 0, 30)].concat();
+    assert_unsupported(
+        &insert_before(&data, QCD, &past_the_ceiling),
+        "bit-planes; at most 30",
+    );
+    assert_unsupported(
+        &in_tile_part_header(&data, 0, &past_the_ceiling),
+        "bit-planes; at most 30",
+    );
+}
+
+#[test]
+fn the_header_alone_keeps_a_coc_or_rgn_that_decoding_refuses_as_it_keeps_such_a_cod() {
+    let data = fixture("gray_lossless.j2k");
+    let cod = segment_bytes(&data, COD);
+    let ht_cod = with_segment(&data, COD, &with_byte(cod, 12, 0x40));
+    assert_eq!(j2k::j2k_read_header(&ht_cod).unwrap().cod.cblk_style, 0x40);
+    assert_unsupported(&ht_cod, "COD: code-block style 0x40");
+
+    let ht_coc = insert_before(&data, QCD, &with_byte(&as_coc(cod, 0), 9, 0x40));
+    assert_eq!(
+        j2k::j2k_read_header(&ht_coc).unwrap().coc[&0].cblk_style,
+        0x40
+    );
+    assert_unsupported(&ht_coc, "COC: code-block style 0x40");
+
+    let style_1 = insert_before(&data, QCD, &rgn(0, 1, 3));
+    assert_eq!(j2k::j2k_read_header(&style_1).unwrap().rgn[&0].style, 1);
+    assert_unsupported(&style_1, "RGN: ROI style 1");
+}
+
+#[test]
+fn each_coc_is_checked_as_cod_is_used_or_not() {
+    let data = fixture("gray_lossless.j2k");
+    let good = as_coc(segment_bytes(&data, COD), 0);
+    let unsupported = [
+        (with_byte(&good, 5, 0x02), "COC: coding style 0x02"),
+        (with_byte(&good, 9, 0x40), "COC: code-block style 0x40"),
+    ];
+    let invalid = [
+        (
+            with_byte(&good, COC_LEVELS, 33),
+            "COC: 33 decomposition levels",
+        ),
+        (
+            with_byte(&with_byte(&good, 7, 5), 8, 5),
+            "COC: code-block size exponents 5 and 5",
+        ),
+        (with_byte(&good, 10, 2), "COC: wavelet transform 2"),
+    ];
+    for (bad, named) in &unsupported {
+        let in_main = insert_before(&data, QCD, bad);
+        assert_unsupported(&in_main, named);
+        assert_unsupported(&in_tile_part_header(&in_main, 0, &good), named);
+        assert_unsupported(&in_tile_part_header(&data, 0, bad), named);
+    }
+    for (bad, named) in &invalid {
+        let in_main = insert_before(&data, QCD, bad);
+        assert_invalid(&in_main, named);
+        assert_invalid(&in_tile_part_header(&in_main, 0, &good), named);
+        assert_invalid(&in_tile_part_header(&data, 0, bad), named);
+    }
+}
+
+#[test]
+fn coc_precinct_sizes_are_checked_as_cod_s_are() {
+    let data = fixture("gray_lossless.j2k");
+    let good = as_coc(segment_bytes(&data, COD), 0);
+    let with_precincts = |sizes: &[u8]| {
+        let len = u16::from_be_bytes([good[2], good[3]]) + sizes.len() as u16;
+        let mut coc = [&good[..2], &len.to_be_bytes(), &good[4..], sizes].concat();
+        coc[5] = 0x01;
+        coc
+    };
+    assert_eq!(
+        samples(&insert_before(&data, QCD, &with_precincts(&[0xFF; 3]))),
+        samples(&data)
+    );
+    assert_invalid(
+        &insert_before(&data, QCD, &with_precincts(&[0x00, 0xFF, 0xF0])),
+        "COC: a precinct exponent of 0 at resolution 2",
+    );
+    assert_invalid(
+        &insert_before(&data, QCD, &with_precincts(&[0xFF, 0xFF])),
+        "COC of 11 bytes cannot hold 3 precinct sizes",
+    );
+}
+
+#[test]
+fn the_colour_transform_over_components_of_differing_transforms_is_invalid() {
+    let data = fixture("rgb_lossless.j2k");
+    let irreversible = with_byte(&as_coc(segment_bytes(&data, COD), 1), 10, 0);
+    let steps: Vec<u8> = [0x48u8, 0x00].repeat(7);
+    let qcc = [&QCC.to_be_bytes()[..], &[0x00, 0x12, 0x01, 0x42], &steps].concat();
+    assert_invalid(
+        &insert_before(&data, QCD, &[irreversible, qcc].concat()),
+        "the colour transform over components of differing wavelet transforms",
+    );
+}
+
+#[test]
+fn the_main_header_keeps_its_coc_and_rgn_markers() {
+    let data = fixture("gray_lossless.j2k");
+    let coc = with_byte(&as_coc(segment_bytes(&data, COD), 0), 9, 0x05);
+    let header =
+        j2k::j2k_read_header(&insert_before(&data, QCD, &[coc, rgn(0, 0, 4)].concat())).unwrap();
+    assert_eq!(header.coc.keys().copied().collect::<Vec<_>>(), [0]);
+    assert_eq!(header.coc[&0].cblk_style, 0x05);
+    assert_eq!(header.rgn.get(&0).map(|rgn| rgn.shift), Some(4));
+}
+
+fn rgn(comp: u8, style: u8, shift: u8) -> Vec<u8> {
+    [&RGN.to_be_bytes()[..], &[0x00, 0x05, comp, style, shift]].concat()
+}
+
+#[test]
+fn rgn_reads_a_component_index_of_two_bytes_from_257_components() {
+    let bytes = [0x00, 0x06, 0x01, 0x2C, 0x00, 0x09];
+    let mut reader = SliceReader::new(&bytes);
+    assert_eq!(
+        read_rgn(&mut reader, 300).unwrap(),
+        (300, RgnMarker { style: 0, shift: 9 })
+    );
+    let bytes = [0x00, 0x05, 0x02, 0x00, 0x07];
+    let mut reader = SliceReader::new(&bytes);
+    assert_eq!(
+        read_rgn(&mut reader, 256).unwrap(),
+        (2, RgnMarker { style: 0, shift: 7 })
+    );
+}
+
+#[test]
+fn an_rgn_of_another_length_or_style_is_refused() {
+    let bytes = [0x00, 0x06, 0x02, 0x00, 0x07, 0x00];
+    match read_rgn(&mut SliceReader::new(&bytes), 256) {
+        Err(Jp2Error::InvalidData(msg)) if msg.contains("RGN of 6 bytes") => {}
+        other => panic!("expected InvalidData, got {other:?}"),
+    }
+    let data = fixture("gray_lossless.j2k");
+    assert_unsupported(&insert_before(&data, QCD, &rgn(0, 1, 3)), "ROI style 1");
+    assert_unsupported(&in_tile_part_header(&data, 0, &rgn(0, 2, 3)), "ROI style 2");
+}
+
+#[test]
+fn a_tile_part_rgn_overrides_the_main_one() {
+    let data = fixture("roi_maxshift.j2k");
+    let expected = samples(&data);
+    let without = with_segment(&data, RGN, &[]);
+    assert_invalid(&without, "zero bit-planes in a sub-band of 8");
+    assert_eq!(
+        samples(&in_tile_part_header(&without, 0, &rgn(0, 0, 7))),
+        expected
+    );
+    let wrong = with_segment(&data, RGN, &rgn(0, 0, 3));
+    assert_eq!(
+        samples(&in_tile_part_header(&wrong, 0, &rgn(0, 0, 7))),
+        expected
+    );
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &rgn(0, 0, 0)),
+        "zero bit-planes in a sub-band of 8",
+    );
+}
+
+#[test]
+fn a_shift_past_the_bit_plane_ceiling_is_refused() {
+    let data = fixture("gray_lossless.j2k");
+    assert_unsupported(
+        &insert_before(&data, QCD, &rgn(0, 0, 30)),
+        "bit-planes; at most 30",
+    );
 }

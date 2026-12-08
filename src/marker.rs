@@ -80,6 +80,38 @@ pub struct CodMarker {
     pub precinct_sizes: Vec<u8>,
 }
 
+impl CodMarker {
+    /// The coding style COD gives every component a COC does not override:
+    /// its SPcod, with the precinct bit of Scod.
+    pub fn component_style(&self) -> CocMarker {
+        CocMarker {
+            coding_style: self.coding_style & 0x01,
+            num_decomp: self.num_decomp,
+            cblk_width_exp: self.cblk_width_exp,
+            cblk_height_exp: self.cblk_height_exp,
+            cblk_style: self.cblk_style,
+            transform: self.transform,
+            precinct_sizes: self.precinct_sizes.clone(),
+        }
+    }
+}
+
+/// The coding style of one component, as a COC marker segment gives it
+/// (T.800 A.6.2): Scoc and the SPcoc fields, laid out as COD's SPcod.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CocMarker {
+    /// Scoc: bit 0 set when the precinct sizes follow.
+    pub coding_style: u8,
+    pub num_decomp: u8,
+    pub cblk_width_exp: u8,
+    pub cblk_height_exp: u8,
+    pub cblk_style: u8,
+    pub transform: u8,
+    /// One byte per resolution level from the NL·LL band up, PPx in the low
+    /// four bits and PPy in the high four; empty when Scoc bit 0 is clear.
+    pub precinct_sizes: Vec<u8>,
+}
+
 // ── QCD marker data ──
 
 #[derive(Debug, Clone)]
@@ -236,6 +268,99 @@ pub fn write_cod(writer: &mut VecWriter, cod: &CodMarker) {
     }
 }
 
+fn read_component_index(reader: &mut SliceReader, num_comps: u16) -> Result<u16> {
+    if num_comps < 257 {
+        Ok(u16::from(reader.read_u8()?))
+    } else {
+        reader.read_u16_be()
+    }
+}
+
+fn component_index_len(num_comps: u16) -> usize {
+    if num_comps < 257 {
+        1
+    } else {
+        2
+    }
+}
+
+/// Read a COC marker segment (after the marker code has been consumed): the
+/// index of the component it applies to, `Ccoc`, one byte when the image has
+/// fewer than 257 components and two otherwise, and that component's coding
+/// style (T.800 A.6.2).
+///
+/// # Errors
+/// `InvalidData` when `Lcoc` cannot hold the fields, or the precinct sizes
+/// Scoc announces.
+pub fn read_coc(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, CocMarker)> {
+    let length = reader.read_u16_be()? as usize;
+    let fixed = 8 + component_index_len(num_comps);
+    if length < fixed {
+        return Err(Jp2Error::InvalidData("COC marker too short".to_string()));
+    }
+    let comp = read_component_index(reader, num_comps)?;
+    let coding_style = reader.read_u8()?;
+    let num_decomp = reader.read_u8()?;
+    let cblk_width_exp = reader.read_u8()?;
+    let cblk_height_exp = reader.read_u8()?;
+    let cblk_style = reader.read_u8()?;
+    let transform = reader.read_u8()?;
+    let precinct_sizes = if coding_style & 0x01 != 0 {
+        let count = usize::from(num_decomp) + 1;
+        if length < fixed + count {
+            return Err(Jp2Error::InvalidData(format!(
+                "COC of {length} bytes cannot hold {count} precinct sizes"
+            )));
+        }
+        reader.read_bytes(count)?.to_vec()
+    } else {
+        Vec::new()
+    };
+    reader.skip(length - fixed - precinct_sizes.len())?;
+    Ok((
+        comp,
+        CocMarker {
+            coding_style,
+            num_decomp,
+            cblk_width_exp,
+            cblk_height_exp,
+            cblk_style,
+            transform,
+            precinct_sizes,
+        },
+    ))
+}
+
+/// An RGN marker segment's fields after its component index (T.800 A.6.3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RgnMarker {
+    /// The ROI style, `Srgn`: 0, implicit (Maxshift), is the only one T.800
+    /// defines.
+    pub style: u8,
+    /// The ROI scaling value, `SPrgn`.
+    pub shift: u8,
+}
+
+/// Read an RGN marker segment (after the marker code has been consumed): the
+/// index of the component it applies to, `Crgn`, sized as `Ccoc` is, and
+/// its style and scaling value. The style is not checked here.
+///
+/// # Errors
+/// `InvalidData` when `Lrgn` is not the length of those fields.
+pub fn read_rgn(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, RgnMarker)> {
+    let length = reader.read_u16_be()? as usize;
+    let index_len = component_index_len(num_comps);
+    if length != 4 + index_len {
+        return Err(Jp2Error::InvalidData(format!(
+            "RGN of {length} bytes with a component index of {index_len}"
+        )));
+    }
+    let comp = read_component_index(reader, num_comps)?;
+    let style = reader.read_u8()?;
+    let shift = reader.read_u8()?;
+    Ok((comp, RgnMarker { style, shift }))
+}
+
 /// Read QCD marker segment (after marker code has been consumed).
 pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
     let length = reader.read_u16_be()? as usize; // Lqcd
@@ -251,15 +376,11 @@ pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
 /// that component, laid out as in QCD (T.800 A.6.5).
 pub fn read_qcc(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, QcdMarker)> {
     let length = reader.read_u16_be()? as usize;
-    let index_len = if num_comps < 257 { 1 } else { 2 };
+    let index_len = component_index_len(num_comps);
     if length < 3 + index_len {
         return Err(Jp2Error::InvalidData("QCC marker too short".to_string()));
     }
-    let comp = if index_len == 1 {
-        u16::from(reader.read_u8()?)
-    } else {
-        reader.read_u16_be()?
-    };
+    let comp = read_component_index(reader, num_comps)?;
     Ok((comp, read_quantization(reader, length - 2 - index_len)?))
 }
 

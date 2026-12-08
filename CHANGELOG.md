@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `decode` reads COC (T.800 A.6.2), in the main header and in a tile's first
+  tile-part header, so each component may have its own decomposition levels,
+  code-block size and style, precinct sizes and wavelet transform. Each
+  component's coding follows A.6.2's precedence (tile-part COC, tile-part
+  COD, main COC, main COD), and every COC is checked as COD is.
+- `decode` reads RGN (A.6.3) and scales a Maxshift region of interest back
+  as Annex H.1 says. Only the Maxshift style of Part 1 is read; any other
+  is `Jp2Error::UnsupportedFeature`.
+
+### Changed
+
+- The colour transform over components whose COC gives them different
+  wavelet transforms is `Jp2Error::InvalidData`, and so is a `reduce` above
+  any one component's decomposition levels.
+- `tcd::TileCoding` keeps the tile's layers, progression order, SOP, EPH
+  and colour transform, and a `tcd::ComponentCoding` per component with its
+  levels, code-block size and style, precinct exponents, transform,
+  quantization and ROI shift.
+- `j2k::J2kHeader` keeps the main header's COC and RGN markers (`coc`,
+  `rgn`), unchecked as its COD is, so `j2k::j2k_read_header` returns a COC or
+  RGN that `decode` refuses; `marker::read_coc`, `marker::read_rgn`,
+  `marker::CocMarker`, `marker::RgnMarker` and
+  `marker::CodMarker::component_style` are added.
+- A packet header may give a code-block up to 292 zero bit-planes, the
+  largest Mb of 37 plus the largest ROI shift of 255, instead of 37; the
+  sub-band's own Mb + s is checked after.
+- `t1::T1::decode_cblk` and `decode_cblk_doubled` take the bit-plane count
+  with the ROI shift included (Mb + s − P) and use `roishift` only to scale
+  the region back; a count above 30 is refused.
+
 ## [0.2.0] - 2026-12-07
 
 ### Added

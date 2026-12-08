@@ -40,5 +40,5 @@ Read from the source and run, 2026-12-02.
 ## Known holes / open
 - No conforming encoder. Tracked: #1.
 - `decode_region` has no limit-taking form; it decodes under `DEFAULT_LIMIT`.
-- POC, COC, RGN and PPM/PPT are refused, and no issue names them.
+- POC and PPM/PPT are refused. Tracked: #12, #13.
 - A caller that interleaves components, as `kihyun1998/justpdf` does, gets a sub-sampled component's samples at their own size and has to upsample them; this crate does not (#6's scope as the maintainer confirmed it, 2026-12-02).

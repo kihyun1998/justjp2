@@ -437,6 +437,10 @@ fn read_pgx(name: &str) -> Pgx {
 }
 
 type Placement = (u32, u32, u32, u32, u32, u32);
+type Tolerance = (i32, f64);
+
+const EXACTLY: Tolerance = (EXACT, 0.0);
+const WITHIN_THE_BOUND: Tolerance = (IRREVERSIBLE_BOUND, IRREVERSIBLE_DIFFERING_SHARE);
 
 fn assert_matches_pgx(
     name: &str,
@@ -445,6 +449,17 @@ fn assert_matches_pgx(
     placements: &[Placement],
     bound: i32,
     differing_share: f64,
+) {
+    let tolerances = vec![(bound, differing_share); placements.len()];
+    assert_each_matches_pgx(name, reduce, area, placements, &tolerances);
+}
+
+fn assert_each_matches_pgx(
+    name: &str,
+    reduce: u32,
+    area: (u32, u32, u32, u32),
+    placements: &[Placement],
+    tolerances: &[Tolerance],
 ) {
     let image = justjp2::decode_with_reduce(&fixture(&format!("{name}.j2k")), reduce)
         .unwrap_or_else(|e| panic!("{name} at reduce {reduce}: decode failed: {e:?}"));
@@ -459,7 +474,13 @@ fn assert_matches_pgx(
         placements.len(),
         "{label}: components"
     );
-    for (c, (comp, &placement)) in image.components.iter().zip(placements).enumerate() {
+    for (c, ((comp, &placement), &(bound, differing_share))) in image
+        .components
+        .iter()
+        .zip(placements)
+        .zip(tolerances)
+        .enumerate()
+    {
         let file = if reduce == 0 {
             format!("{name}_{c}.pgx")
         } else {
@@ -594,6 +615,32 @@ fn reduced_sub_sampled_and_offset_components() {
         1,
         (4, 3, 30, 22),
         &[(4, 3, 30, 22, 1, 1)],
+        EXACT,
+        0.0,
+    );
+}
+
+#[test]
+fn components_coded_differently() {
+    let whole = (0, 0, 29, 23, 1, 1);
+    let tolerances = [EXACTLY, EXACTLY, WITHIN_THE_BOUND];
+    assert_each_matches_pgx("coc", 0, (0, 0, 29, 23), &[whole; 3], &tolerances);
+    let reduced = (0, 0, 15, 12, 1, 1);
+    assert_each_matches_pgx("coc", 1, (0, 0, 15, 12), &[reduced; 3], &tolerances);
+}
+
+#[test]
+fn region_of_interest() {
+    assert_decodes_within_the_bound("roi.j2k", "roi.pgm");
+}
+
+#[test]
+fn region_of_interest_over_a_scaled_down_background() {
+    assert_matches_pgx(
+        "roi_maxshift",
+        0,
+        (0, 0, 29, 23),
+        &[(0, 0, 29, 23, 1, 1)],
         EXACT,
         0.0,
     );

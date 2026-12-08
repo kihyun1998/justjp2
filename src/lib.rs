@@ -117,7 +117,7 @@ pub fn decode(data: &[u8]) -> Result<Image> {
 ///
 /// # Errors
 /// `Jp2Error::InvalidData` when `reduce` exceeds the number of decomposition
-/// levels of a tile; `Jp2Error::LimitExceeded` as [`decode`].
+/// levels of a tile-component; `Jp2Error::LimitExceeded` as [`decode`].
 pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
     decode_with_reduce_and_limit(data, reduce, DEFAULT_LIMIT)
 }
@@ -129,8 +129,9 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// tile, component, resolution, precinct and code-block counts and sizes
 /// they declare: the image's sample buffers; the list of tiles; each
 /// tile's components; each tile-component's sample buffers, the wavelet
-/// transform's working buffers, its quantization step sizes and its records
-/// of resolutions and sub-bands; each precinct's records, and the code-block
+/// transform's working buffers, its coding parameters with its precinct
+/// sizes, its quantization step sizes and its records of resolutions and
+/// sub-bands; each precinct's records, and the code-block
 /// records and the two tag trees of each of its sub-bands; each tile's list
 /// of packets in progression order; and the block decoder's workspace, kept
 /// for the whole decode and reallocated only when a code-block does not fit
@@ -141,8 +142,7 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// Not counted: `data` itself; what the decoder copies or reads from it,
 /// which grows with its length (each tile's packet data, the contributions
 /// one packet header lists, each code-block's coded bytes and the lengths of
-/// its codeword segments, the marker segments); and the precinct sizes of a
-/// tile's coding style, at most 33 pairs.
+/// its codeword segments, the marker segments).
 pub fn decode_with_limit(data: &[u8], limit: u64) -> Result<Image> {
     decode_with_reduce_and_limit(data, 0, limit)
 }

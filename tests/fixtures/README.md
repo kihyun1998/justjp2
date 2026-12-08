@@ -22,6 +22,7 @@
 | `tile_lossy.j2k` | `src_gray_61x45.pgm` | `tile_lossy.pgm` | 1 component, 32×32 tiles, 9/7 irreversible, 3 resolutions, 2 layers (rates 8:1 and 4:1), CPRL, precincts 16×16 halved below, bypass and termination on each pass | within 1 |
 | `tile_odd_lossy.j2k` | `src_gray_61x45.pgm` | `tile_odd_lossy.pgm` | as `tile_odd`, 9/7 irreversible, rate 4:1 | within 1 |
 | `tile_override.j2k` | `src_gray_61x45.pgm` | `tile_override.pgm` | 32×32 tiles; tiles 0 and 3 as `multi_tile`, tiles 1 and 2 from a 9/7 stream (2 resolutions, rate 3:1, RPCL, 16×16 code-blocks, precincts, SOP and EPH) whose COD and QCD sit in their tile-part headers | within 1 |
+| `roi.j2k` | `src_gray_61x45.pgm` | `roi.pgm` | 1 component, 9/7 irreversible, 3 resolutions, 16×16 code-blocks, 2 layers (rates 8:1 and 4:1), an RGN with a Maxshift value of 5 | within 1 |
 
 Reduced-resolution references, written by `opj_decompress -r`:
 
@@ -52,10 +53,19 @@ For the reversible fixtures the full-resolution reference output is sample for s
 | `sub_offset_cprl.j2k` | (5, 3)–(66, 48) | (3, 1), 16×16 (4×3) | 1×1, 2×2, 3×2; 8 unsigned | as `sub_offset_rpcl`, in CPRL | exactly |
 | `offset_gray.j2k` | (7, 5)–(68, 50) | (2, 3), 23×19 (3×3) | 1×1; 8 unsigned | 5/3 | exactly, and at reduce 1 |
 | `depths.j2k` | (0, 0)–(29, 23) | one tile | 1×1 12 unsigned, 1×1 8 signed, 2×1 4 unsigned, 1×2 16 signed | 5/3; OpenJPEG writes a QCC for components 1 to 3 | exactly |
+| `coc.j2k` | (0, 0)–(29, 23) | one tile | 1×1, 1×1, 1×1; 8 unsigned | component 0 as COD gives it: 5/3, 3 resolutions, 64×64 code-blocks; a COC for component 1: 5/3, 5 resolutions, 16×16 code-blocks, bypass and vertically causal contexts, precincts 4×4, 4×8, 8×4, 8×8 and 8×16 from the coarsest resolution up; a COC for component 2: 9/7, 2 resolutions, 8×4 code-blocks; a QCC for each | components 0 and 1 exactly, 2 within 1; also at reduce 1 |
 
 `opj_compress` cannot write these: its PNM reader gives every component the sub-sampling of `-s`, and its raw reader makes each component `w`×`h` while reading only `w·h / (dx·dy)` samples into it, with no regard to the image offset (`bin/jp2/convert.c — pnmtoimage`, `rawtoimage_common`, read from the source, not run), so `gen_components.c` (C, against the OpenJPEG library built below) builds each image with T.800 B-1's component rectangles and encodes it. `opj_decompress` cannot write their references either ([reference-comparison](../../docs/map/territory/reference-comparison.md) says why), so `gen_components <name> <reduce>` decodes through the library and writes PGX with no colour step.
 
+OpenJPEG's library gives every component the coding of `opj_cparameters_t` and has no call to set one component's, so for `coc.j2k` `gen_components.c` sets the tile's per-component coding (`opj_tccp_t`) between `opj_setup_encoder` and `opj_start_compress`. OpenJPEG 2.5.4 then writes a COC for each component whose coding differs from component 0's, sized for that component but filled with component 0's SPcoc (`lib/openjp2/j2k.c — opj_j2k_write_coc_in_memory` passes component 0 to `opj_j2k_write_SPCod_SPCoc`), so the generator rewrites each COC's SPcoc in place from the coding it set; the lengths are already right. The library decodes the result with each component's own coding: its PGX output equals the source samples for components 0 and 1, and is within 1 of them for component 2 (checked against `gen_components.c — sample` in Python, 2026-12-08).
+
 `offset_gray_r1_0.pgx` and `sub_offset_rpcl_r1_0.pgx` are a column and a row larger than T.800 B-14 gives; [reduced-resolution-decoding](../../docs/map/territory/reduced-resolution-decoding.md) says why and how the test treats it.
+
+## Region-of-interest fixtures
+
+`opj_compress -ROI c=0,U=5` writes an RGN marker segment but scales no coefficient: its encoder never reads the shift (`grep roishift lib/openjp2/*.c` finds it only in the RGN writer, the decoder and the setup), while its decoder, as T.800 H.1 has it, starts the shift's bit-planes higher and scales back. So `roi.j2k` decodes to the same image with its RGN removed (compared with `opj_decompress`, 2026-12-08): it checks that the shift is applied consistently on both sides, not that background coefficients are kept.
+
+`roi_maxshift.j2k` carries a real Maxshift region, as T.800 H.2 encodes one: 29×23, one 8-bit signed component, the reversible 5/3 with no decomposition level (so each coefficient is a sample), 4×4 code-blocks, a region from (8, 4) to (20, 16) whose samples are scaled up by 2^7, and a background below 2^7 around it; the code-blocks left of column 8 hold only background below 64, so their zero bit-planes exceed Mb. `gen_roi_maxshift.py` (Python 3.12.0, reading the codestream's segments with `gen_tile_override.py`'s `segments`) writes the source as a 15-bit PGX, `opj_compress` encodes it, and the script splices the result: SIZ's precision becomes 8, QCD's exponent drops by 7, so that Mb + 7 equals the encoded Mb (H-3), and an RGN with the value 7 goes before the first SOT. Its reference, `roi_maxshift_0.pgx`, is the source the script scaled, written by the script: the samples H.1 gives back. OpenJPEG 2.5.4 decodes the 171 background samples of magnitude 65 to 127 as 0 and the other 496 as the reference has them, since it takes a doubled magnitude of 2^7 or more for a region coefficient where H.1 takes the coefficient itself (`lib/openjp2/t1.c — opj_t1_clbl_decode_processor`, measured 2026-12-08).
 
 ## Tool
 
@@ -136,10 +146,21 @@ The sub-sampled, offset and mixed-depth fixtures and their references, with `gen
 
 ```sh
 gen_components
-for f in sub_420 sub_420_lossy sub_offset_rpcl sub_offset_pcrl sub_offset_cprl offset_gray depths; do
+for f in sub_420 sub_420_lossy sub_offset_rpcl sub_offset_pcrl sub_offset_cprl offset_gray depths coc; do
   gen_components $f 0
 done
-for f in sub_420 sub_offset_rpcl offset_gray; do gen_components $f 1; done
+for f in sub_420 sub_offset_rpcl offset_gray coc; do gen_components $f 1; done
+```
+
+The region-of-interest fixtures:
+
+```sh
+opj_compress -i src_gray_61x45.pgm -o roi.j2k -n 3 -I -r 8,4 -b 16,16 -ROI c=0,U=5
+opj_decompress -i roi.j2k -o roi.pgm
+python -B gen_roi_maxshift.py source src_roi_29x23.pgx
+opj_compress -i src_roi_29x23.pgx -o roi_scaled.j2k -n 1 -b 4,4
+python -B gen_roi_maxshift.py splice roi_scaled.j2k roi_maxshift.j2k roi_maxshift_0.pgx
+rm src_roi_29x23.pgx roi_scaled.j2k
 ```
 
 A fixture added for a new case gets its row in the table and its command here.

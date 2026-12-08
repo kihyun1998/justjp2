@@ -110,7 +110,18 @@ fn roundtrip_passes(
     cblksty: CblkStyle,
     passes: Option<u32>,
 ) -> Vec<i32> {
-    encode_then_decode(input, w, h, orient, cblksty, passes, T1::decode_cblk)
+    let decoding = Decoding {
+        passes,
+        roishift: 0,
+        with: T1::decode_cblk,
+    };
+    encode_then_decode(input, w, h, orient, cblksty, decoding)
+}
+
+struct Decoding {
+    passes: Option<u32>,
+    roishift: u32,
+    with: Decode,
 }
 
 fn encode_then_decode(
@@ -119,8 +130,7 @@ fn encode_then_decode(
     h: u32,
     orient: Orient,
     cblksty: CblkStyle,
-    passes: Option<u32>,
-    decode: Decode,
+    decoding: Decoding,
 ) -> Vec<i32> {
     let mut enc = T1::new(w, h);
     enc.set_data_from_i32(input);
@@ -136,12 +146,12 @@ fn encode_then_decode(
     }
 
     let mut dec = T1::new(w, h);
-    decode(
+    (decoding.with)(
         &mut dec,
         &encoded,
-        passes.unwrap_or(coded.len() as u32),
+        decoding.passes.unwrap_or(coded.len() as u32),
         orient,
-        0,
+        decoding.roishift,
         numbps,
         cblksty,
         &segments,
@@ -240,15 +250,12 @@ fn truncated_passes_reconstruct_at_the_midpoint() {
 fn doubled_decoding_keeps_the_half_step() {
     let decode = |input: i32, passes| {
         let input = [input];
-        encode_then_decode(
-            &input,
-            1,
-            1,
-            Orient::LL,
-            NO_STYLE,
-            Some(passes),
-            T1::decode_cblk_doubled,
-        )[0]
+        let decoding = Decoding {
+            passes: Some(passes),
+            roishift: 0,
+            with: T1::decode_cblk_doubled,
+        };
+        encode_then_decode(&input, 1, 1, Orient::LL, NO_STYLE, decoding)[0]
     };
     assert_eq!(decode(6, 1), 12);
     assert_eq!(decode(6, 3), 14);
@@ -299,11 +306,41 @@ fn too_many_bitplanes_is_an_error() {
         .decode_cblk(&[], 1, Orient::LL, 0, 31, NO_STYLE, &[])
         .is_err());
     assert!(t
-        .decode_cblk(&[], 1, Orient::LL, 1, 30, NO_STYLE, &[])
-        .is_err());
-    assert!(t
         .decode_cblk(&[], 1, Orient::LL, 0, 30, NO_STYLE, &[])
         .is_ok());
+    assert!(t
+        .decode_cblk(&[], 1, Orient::LL, 7, 30, NO_STYLE, &[])
+        .is_ok());
+}
+
+fn maxshift(input: i32, passes: u32, decode: Decode) -> i32 {
+    let decoding = Decoding {
+        passes: Some(passes),
+        roishift: 3,
+        with: decode,
+    };
+    encode_then_decode(&[input], 1, 1, Orient::LL, NO_STYLE, decoding)[0]
+}
+
+#[test]
+fn maxshift_scales_a_region_coefficient_back_as_h1_says() {
+    assert_eq!(maxshift(5 << 3, 16, T1::decode_cblk), 5);
+    assert_eq!(maxshift(5 << 3, 16, T1::decode_cblk_doubled), 11);
+    assert_eq!(maxshift(-(5 << 3), 16, T1::decode_cblk), -5);
+    assert_eq!(maxshift(5 << 3, 1, T1::decode_cblk_doubled), 12);
+    assert_eq!(maxshift(5 << 3, 4, T1::decode_cblk_doubled), 10);
+    assert_eq!(maxshift(42, 16, T1::decode_cblk_doubled), 11);
+    assert_eq!(maxshift(1 << 3, 1, T1::decode_cblk), 1);
+}
+
+#[test]
+fn maxshift_keeps_a_background_coefficient_as_h1_says() {
+    assert_eq!(maxshift(5, 7, T1::decode_cblk), 5);
+    assert_eq!(maxshift(5, 7, T1::decode_cblk_doubled), 11);
+    assert_eq!(maxshift(-7, 7, T1::decode_cblk), -7);
+    assert_eq!(maxshift(6, 3, T1::decode_cblk_doubled), 14);
+    assert_eq!(maxshift(4, 1, T1::decode_cblk_doubled), 12);
+    assert_eq!(maxshift(0, 1, T1::decode_cblk), 0);
 }
 
 // ── Code-block style mode tests ──
