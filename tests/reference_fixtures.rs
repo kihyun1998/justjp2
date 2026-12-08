@@ -340,6 +340,31 @@ fn a_poc_tile_whose_last_volume_is_incomplete_decodes_the_packets_there_are() {
 }
 
 #[test]
+fn packet_headers_in_ppm_segments() {
+    assert_decodes_exactly("ppm.j2k", "tile_parts.pgm");
+}
+
+#[test]
+fn ppm_entries_follow_the_tile_parts_in_codestream_order() {
+    assert_decodes_exactly("ppm_interleaved.j2k", "tile_parts.pgm");
+}
+
+#[test]
+fn packet_headers_in_ppt_segments() {
+    assert_decodes_exactly("ppt.j2k", "sop_eph.ppm");
+}
+
+#[test]
+fn ppt_segments_carry_the_headers_of_their_own_tile_only() {
+    assert_decodes_within_the_bound("ppt_tiles.j2k", "tile_override.pgm");
+}
+
+#[test]
+fn a_poc_tile_whose_packed_headers_end_early_decodes_the_packets_there_are() {
+    assert_decodes_exactly("ppt_poc.j2k", "ppt_poc.ppm");
+}
+
+#[test]
 fn tile_part_headers_override_cod_and_qcd() {
     assert_decodes_within_the_bound("tile_override.j2k", "tile_override.pgm");
 }

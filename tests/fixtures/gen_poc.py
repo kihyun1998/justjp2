@@ -1,10 +1,9 @@
 import struct
 import sys
 
-from gen_tile_override import segments, tile_parts
+from gen_tile_override import first_sot, segments, tile_part, tile_parts
 
 POC = 0xFF5F
-SOT = 0xFF90
 COD = 0xFF52
 SOP = b"\xff\x91\x00\x04"
 EOC = b"\xff\xd9"
@@ -16,7 +15,7 @@ def segment_at(data, pos):
 
 
 def single_tile_part(data):
-    sot = [pos for marker, pos in segments(data) if marker == SOT][0]
+    sot = first_sot(data)
     psot = struct.unpack(">I", data[sot + 6:sot + 10])[0]
     assert sot + psot + 2 == len(data), "expected one tile-part, then EOC"
     return sot, data[sot:sot + psot]
@@ -30,15 +29,9 @@ def poc_segment(volumes):
     return struct.pack(">HH", POC, 2 + len(body)) + body
 
 
-def tile_part(index, part, parts, header, body):
-    psot = 12 + len(header) + 2 + len(body)
-    sot = struct.pack(">HHHIBB", SOT, 10, index, psot, part, parts)
-    return sot + header + b"\xff\x93" + body
-
-
 def move_poc_to_main(src, dst):
     data = open(src, "rb").read()
-    sot = [pos for marker, pos in segments(data) if marker == SOT][0]
+    sot = first_sot(data)
     parts = [part for _, part in tile_parts(data, sot)]
     first = parts[0]
     pos = first.index(struct.pack(">H", POC), 12)

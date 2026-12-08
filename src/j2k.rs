@@ -14,7 +14,8 @@
 //! colour transform; all five progression orders, changed by POC in the main
 //! header or in tile-part headers, any precinct sizes, SOP and
 //! EPH markers, any number of layers and every code-block style flag of
-//! Part 1; any sub-sampling of components and any image and tile offsets;
+//! Part 1; packet headers in the tile data or packed in PPM or PPT marker
+//! segments; any sub-sampling of components and any image and tile offsets;
 //! a region of interest by the Maxshift method.
 //! Anything else T.800 allows is refused with
 //! [`Jp2Error::UnsupportedFeature`]; what it does not allow, such as a
@@ -31,7 +32,8 @@ use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
 use crate::t1::{CblkStyle, T1};
 use crate::tcd::{
-    self, ComponentCoding, Quantization, Rect, TileCoding, TileComponent, DEFAULT_PRECINCT_EXP,
+    self, ComponentCoding, Quantization, Rect, TileCoding, TileComponent, TilePackets,
+    DEFAULT_PRECINCT_EXP,
 };
 use crate::types::ProgOrder;
 use crate::{Component, Image, DEFAULT_LIMIT};
@@ -86,7 +88,12 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// As [`j2k_decode_with_reduce`], with `LimitExceeded` at `budget`'s limit.
 pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> Result<Image> {
     let mut reader = SliceReader::new(data);
-    let (header, others, stop) = read_main_header(&mut reader)?;
+    let MainHeader {
+        header,
+        others,
+        ppm,
+        stop,
+    } = read_main_header(&mut reader)?;
     check_main_header(&header, &others)?;
     if stop != SOT {
         return Err(Jp2Error::InvalidData(
@@ -107,7 +114,15 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
     let origins: Vec<Rect> = siz.comps.iter().map(origin).collect();
 
     let (across, down) = tile_grid(siz);
-    let tiles = read_tile_parts(data, &mut reader, siz, across * down, budget)?;
+    let ppm = ppm.as_ref().map(ppm_series).transpose()?;
+    let tiles = read_tile_parts(
+        data,
+        &mut reader,
+        siz,
+        across * down,
+        ppm.as_deref(),
+        budget,
+    )?;
     let mut main_coding: Option<TileCoding> = None;
     let mut blocks = T1::new(0, 0);
 
@@ -152,8 +167,12 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
                 None => main_coding.insert(tile_coding(&header, None, budget)?),
             }
         };
+        let packets = TilePackets {
+            body: &tile.body,
+            headers: tile.headers.as_deref(),
+        };
         let decoded = tcd::decode_tile(
-            &tile.body,
+            packets,
             rect,
             &components,
             coding,
@@ -208,10 +227,12 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
 
 /// Read just the J2K main header (SIZ, COD, COC, QCD, QCC and RGN) without
 /// decoding tile data. The segments are read, not checked: a COD, COC or RGN
-/// that `j2k_decode` refuses is returned as it is.
+/// that `j2k_decode` refuses is returned as it is. The POC and PPM segments are
+/// read too, though not returned: one that cannot be read, a second POC, or a
+/// second PPM of one Zppm is `InvalidData` here as in `j2k_decode`.
 pub fn j2k_read_header(data: &[u8]) -> Result<J2kHeader> {
     let mut reader = SliceReader::new(data);
-    read_main_header(&mut reader).map(|(header, _, _)| header)
+    read_main_header(&mut reader).map(|main| main.header)
 }
 
 fn image_rect(siz: &SizMarker) -> Rect {
@@ -399,7 +420,14 @@ fn step_sizes(qcd: &QcdMarker, num_decomp: u32, budget: &mut Budget) -> Result<V
     }
 }
 
-fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u16)> {
+struct MainHeader<'a> {
+    header: J2kHeader,
+    others: Vec<u16>,
+    ppm: Option<BTreeMap<u8, &'a [u8]>>,
+    stop: u16,
+}
+
+fn read_main_header<'a>(reader: &mut SliceReader<'a>) -> Result<MainHeader<'a>> {
     let soc = read_marker(reader)?;
     if soc != SOC {
         return Err(Jp2Error::InvalidData(format!(
@@ -414,6 +442,7 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
     let mut coc = BTreeMap::new();
     let mut rgn = BTreeMap::new();
     let mut poc: Option<PocMarker> = None;
+    let mut ppm = BTreeMap::new();
     let mut others = Vec::new();
     let mut stop = 0;
 
@@ -440,6 +469,14 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
                 }
                 poc = Some(read_poc(reader, siz.num_comps)?);
             }
+            PPM => {
+                let (index, headers) = read_packed_headers(reader, "PPM")?;
+                if ppm.insert(index, headers).is_some() {
+                    return Err(Jp2Error::InvalidData(format!(
+                        "a second PPM with Zppm {index}"
+                    )));
+                }
+            }
             SOT | SOD | EOC => {
                 stop = marker;
                 break;
@@ -455,8 +492,8 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
     let cod = cod.ok_or_else(|| Jp2Error::InvalidData("missing COD marker".to_string()))?;
     let qcd = qcd.ok_or_else(|| Jp2Error::InvalidData("missing QCD marker".to_string()))?;
 
-    Ok((
-        J2kHeader {
+    Ok(MainHeader {
+        header: J2kHeader {
             siz,
             cod,
             qcd,
@@ -466,8 +503,9 @@ fn read_main_header(reader: &mut SliceReader) -> Result<(J2kHeader, Vec<u16>, u1
             poc,
         },
         others,
+        ppm: (!ppm.is_empty()).then_some(ppm),
         stop,
-    ))
+    })
 }
 
 fn read_per_component(
@@ -532,7 +570,6 @@ fn unsupported(what: impl Into<String>) -> Jp2Error {
 fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
     for &marker in others {
         match marker {
-            PPM => return Err(unsupported("PPM marker (packed packet headers)")),
             TLM | PLM | CRG | COM => {}
             _ => {
                 return Err(unsupported(format!(
@@ -775,7 +812,61 @@ struct TileData {
     coc: BTreeMap<u16, CocMarker>,
     rgn: BTreeMap<u16, RgnMarker>,
     body: Vec<u8>,
+    headers: Option<Vec<u8>>,
     parts: u32,
+}
+
+fn ppm_series(segments: &BTreeMap<u8, &[u8]>) -> Result<Vec<u8>> {
+    let series = segments.values().copied().collect::<Vec<_>>().concat();
+    let mut end = 0;
+    let ends: Vec<(u8, usize)> = segments
+        .iter()
+        .map(|(&index, segment)| {
+            end += segment.len();
+            (index, end)
+        })
+        .collect();
+    let mut walk = SliceReader::new(&series);
+    let mut entry = 0u32;
+    while walk.remaining() > 0 {
+        let start = walk.tell();
+        if let Some((index, _)) = ends
+            .iter()
+            .find(|&&(_, end)| start < end && end < start + 4)
+        {
+            return Err(Jp2Error::InvalidData(format!(
+                "PPM: the segment with Zppm {index} ends inside an Nppm"
+            )));
+        }
+        let length = walk.read_u32_be()? as usize;
+        if length > walk.remaining() {
+            return Err(Jp2Error::InvalidData(format!(
+                "PPM: Nppm of {length} bytes in entry {entry} runs past the PPM data"
+            )));
+        }
+        walk.read_bytes(length)?;
+        entry += 1;
+    }
+    Ok(series)
+}
+
+struct PpmEntries<'a> {
+    reader: SliceReader<'a>,
+    read: u32,
+}
+
+impl<'a> PpmEntries<'a> {
+    fn next_entry(&mut self) -> Result<&'a [u8]> {
+        if self.reader.remaining() == 0 {
+            return Err(Jp2Error::InvalidData(format!(
+                "PPM: no Nppm for tile-part {} of the codestream",
+                self.read
+            )));
+        }
+        self.read += 1;
+        let length = self.reader.read_u32_be()? as usize;
+        self.reader.read_bytes(length)
+    }
 }
 
 fn read_tile_parts(
@@ -783,8 +874,13 @@ fn read_tile_parts(
     reader: &mut SliceReader,
     siz: &SizMarker,
     num_tiles: u32,
+    ppm: Option<&[u8]>,
     budget: &mut Budget,
 ) -> Result<Vec<TileData>> {
+    let mut ppm = ppm.map(|data| PpmEntries {
+        reader: SliceReader::new(data),
+        read: 0,
+    });
     budget.charge::<TileData>(u64::from(num_tiles))?;
     let mut tiles: Vec<TileData> = (0..num_tiles).map(|_| TileData::default()).collect();
 
@@ -812,6 +908,7 @@ fn read_tile_parts(
         let first = tile.parts == 0;
         tile.parts += 1;
         let mut header_poc = false;
+        let mut ppt = BTreeMap::new();
 
         loop {
             let marker = read_marker(reader)?;
@@ -866,9 +963,17 @@ fn read_tile_parts(
                     )))
                 }
                 PPT => {
-                    return Err(unsupported(format!(
-                        "marker 0x{marker:04X} in a tile-part header"
-                    )))
+                    if ppm.is_some() {
+                        return Err(Jp2Error::InvalidData(
+                            "PPT in a codestream whose main header has PPM".to_string(),
+                        ));
+                    }
+                    let (index, headers) = read_packed_headers(reader, "PPT")?;
+                    if ppt.insert(index, headers).is_some() {
+                        return Err(Jp2Error::InvalidData(format!(
+                            "a second PPT with Zppt {index} in a tile-part header"
+                        )));
+                    }
                 }
                 _ => {
                     return Err(Jp2Error::InvalidData(format!(
@@ -879,6 +984,24 @@ fn read_tile_parts(
         }
         if first {
             check_per_component(&tile.coc, &tile.rgn)?;
+        }
+        if let Some(entries) = &mut ppm {
+            let headers = entries.next_entry()?;
+            tile.headers
+                .get_or_insert_with(Vec::new)
+                .extend_from_slice(headers);
+        } else if !ppt.is_empty() {
+            if tile.headers.is_none() && !tile.body.is_empty() {
+                return Err(Jp2Error::InvalidData(format!(
+                    "PPT in tile-part {} of tile {} whose earlier tile-parts carry their packet \
+                     headers in their data",
+                    sot.tile_part_no, sot.tile_index
+                )));
+            }
+            let headers = tile.headers.get_or_insert_with(Vec::new);
+            for segment in ppt.into_values() {
+                headers.extend_from_slice(segment);
+            }
         }
         let body_start = reader.tell();
 

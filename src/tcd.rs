@@ -371,8 +371,18 @@ fn build_resolution(
 // Decode
 // ---------------------------------------------------------------------------
 
-/// Decode one tile: `body` is the tile's packet data (the bodies of its
-/// tile-parts, in order), `tile` its rectangle on the reference grid,
+/// A tile's packet data: the bodies of its tile-parts, in order, and its
+/// packet headers where PPM or PPT carry them (T.800 A.7.4, A.7.5).
+#[derive(Debug, Clone, Copy)]
+pub struct TilePackets<'a> {
+    /// The packets, or their bodies alone where `headers` is given.
+    pub body: &'a [u8],
+    /// The packet headers, in packet order, where PPM or PPT carry them.
+    pub headers: Option<&'a [u8]>,
+}
+
+/// Decode one tile: `packets` is the tile's packet data, `tile` its
+/// rectangle on the reference grid,
 /// `components` the tile's components on their own grids, and `reduce` the
 /// number of finest resolution levels to discard, at most the `num_decomp`
 /// of every component's coding.
@@ -387,9 +397,10 @@ fn build_resolution(
 /// `InvalidData` when `reduce` exceeds a component's decomposition levels,
 /// when `coding` does not hold one coding per component, or when the colour
 /// transform is over components of differing wavelet transforms (T.800
-/// Table A.17), besides what the packets and code-blocks hold.
+/// Table A.17), or when `headers` end before the packets of a tile without
+/// POC do, besides what the packets and code-blocks hold.
 pub fn decode_tile(
-    body: &[u8],
+    packets: TilePackets,
     tile: Rect,
     components: &[TileComponent],
     coding: &TileCoding,
@@ -441,12 +452,17 @@ pub fn decode_tile(
             resolutions: comp_pis.iter().map(|(_, pi)| pi.clone()).collect(),
         })
         .collect();
-    let packets = pi::packet_count(&coding.progressions, coding.num_layers, &pi_comps, budget)?;
-    if !coding.from_poc && packets > body.len() as u64 {
-        return Err(Jp2Error::InvalidData(format!(
-            "{packets} packets cannot fit in a tile body of {} bytes",
-            body.len()
-        )));
+    let count = pi::packet_count(&coding.progressions, coding.num_layers, &pi_comps, budget)?;
+    if !coding.from_poc {
+        let (bytes, what) = match packets.headers {
+            Some(headers) => (headers.len(), "packet headers"),
+            None => (packets.body.len(), "a tile body"),
+        };
+        if count > bytes as u64 {
+            return Err(Jp2Error::InvalidData(format!(
+                "{count} packets cannot fit in {what} of {bytes} bytes"
+            )));
+        }
     }
 
     budget.charge::<Resolution>(levels)?;
@@ -460,7 +476,7 @@ pub fn decode_tile(
         resolutions.push(comp_resolutions);
     }
 
-    read_packets(body, tile, &pi_comps, coding, &mut resolutions, budget)?;
+    read_packets(packets, tile, &pi_comps, coding, &mut resolutions, budget)?;
 
     budget.charge::<Decoded>(components.len() as u64)?;
     let mut decoded = Vec::with_capacity(components.len());
@@ -528,7 +544,7 @@ enum Decoded {
 }
 
 fn read_packets(
-    body: &[u8],
+    TilePackets { body, headers }: TilePackets,
     tile: Rect,
     comps: &[PiComponent],
     coding: &TileCoding,
@@ -536,15 +552,23 @@ fn read_packets(
     budget: &mut Budget,
 ) -> Result<()> {
     let mut pos = 0usize;
-    for packet in pi::packet_order(
+    let mut header_pos = 0usize;
+    for (index, packet) in pi::packet_order(
         &coding.progressions,
         coding.num_layers,
         tile.x0,
         tile.y0,
         comps,
         budget,
-    )? {
-        if coding.from_poc && pos == body.len() {
+    )?
+    .into_iter()
+    .enumerate()
+    {
+        let ended = match headers {
+            Some(headers) => header_pos == headers.len(),
+            None => pos == body.len(),
+        };
+        if ended && coding.from_poc {
             break;
         }
         let syntax = PacketSyntax {
@@ -554,7 +578,25 @@ fn read_packets(
         };
         let res = &mut resolutions[packet.comp as usize][packet.res as usize];
         let bands = &mut res.precincts[packet.precinct as usize];
-        pos += t2::read_packet(&body[pos..], packet.layer, bands, syntax)?;
+        match headers {
+            Some(headers) => {
+                if ended {
+                    return Err(Jp2Error::InvalidData(format!(
+                        "the packet headers end before packet {index} of the tile"
+                    )));
+                }
+                let (header_len, body_len) = t2::read_packed_packet(
+                    &headers[header_pos..],
+                    &body[pos..],
+                    packet.layer,
+                    bands,
+                    syntax,
+                )?;
+                header_pos += header_len;
+                pos += body_len;
+            }
+            None => pos += t2::read_packet(&body[pos..], packet.layer, bands, syntax)?,
+        }
     }
     Ok(())
 }

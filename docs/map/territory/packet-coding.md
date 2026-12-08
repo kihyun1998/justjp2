@@ -11,12 +11,13 @@ Read from the source and checked against T.800 (11/2015 edition) A.8, B.10 and D
 - `read_packet(data, layer, bands, syntax)` reads one packet of `layer` for one precinct, `bands` being that precinct's sub-bands in packet order, and `syntax` whether the tile's COD allows SOP and EPH, and the code-block style of the precinct's component, from its COC or COD. When SOP is allowed and the packet starts with `0xFF91`, the six bytes of the SOP segment are skipped; `Lsop` other than 4 is `InvalidData`; `Nsop` is not checked, as OpenJPEG does not (`t2.c`, its "TODO : check the Nsop value"). SOP is optional per packet (A.8.1). The first header bit says whether the packet is empty (B.10.3).
 - Per band, per code-block in raster order (B.10.8): inclusion is one bit for a block included before, else the band's inclusion tag tree against threshold `layer + 1` (B.10.4); on first inclusion the zero bit-plane count P comes from the band's second tag tree, queried with thresholds 1, 2, … until the leaf is known (B.10.5; at most 292, Mb's largest value of 37 (B.10.6, NOTE) plus the largest ROI shift of 255 (A.6.3), since with a region of interest a block counts Mb + s bit-planes (H-3); the band's own Mb + s is checked in `tcd`); the pass count follows Table B.4 (`read_num_passes`); `Lblock` grows by the run of 1 bits before a 0, once per contribution.
 - Lengths (B.10.7): the new passes are cut after each pass the code-block style terminates (`CblkStyle::terminates_after`, Tables D.8 and D.9) and after the last one, and one length is read per piece, of `Lblock + floor(log2 passes in the piece)` bits (B.10.7.1, B.10.7.2). Without TERMALL or BYPASS that is one length per contribution. A piece that starts where the previous packet left a segment open adds to that segment; every other piece starts a new one. `CodeBlock.segments` holds the length of each codeword segment, which the block decoder takes (see [block-coding](block-coding.md)). The rule for where segments end is the one `t1` decodes by, so both sides share it.
+- `read_packet` reads a packet from the tile data: an SOP segment, the header, an EPH marker, the bodies. `read_packed_packet` reads one whose header PPM or PPT carry: the header and its EPH from the headers, the SOP segment and the bodies from the body, returning both lengths. Both share `read_header` and `read_bodies`.
 - The header ends with `BioReader::inalign`, which consumes the byte stuffed after a final 0xFF (B.10.1). With EPH required, `0xFF92` must follow, else `InvalidData`; it is skipped. The bodies follow in header order and are appended to each `CodeBlock.data`.
 - State that lives across layers (inclusion, P, `Lblock`, passes, bytes, segments, the two tag trees) is held in `PrecinctBand` and `CodeBlock`, owned by the caller. `PrecinctBand::new` charges its code-block records and its two tag trees to the decode's `Budget` before allocating them (see [allocation-limit](allocation-limit.md)); the bytes and segment lengths a packet adds grow with the input and are not charged.
 - Input bound: a length field wider than 32 bits, a body past the data, a missing EPH, an SOP segment of the wrong length and a P beyond 37 are `InvalidData`; a header past the data is `OutOfBounds` from the bit reader. `Lblock` and the pass total saturate rather than overflow.
 
 ## Code
-- `src/t2.rs — read_packet`, `read_num_passes`, `read_zero_bitplanes`, `CodeBlock`, `PrecinctBand`, `PacketSyntax`
+- `src/t2.rs — read_packet`, `read_packed_packet`, `read_header`, `read_bodies`, `skip_sop`, `read_num_passes`, `read_zero_bitplanes`, `CodeBlock`, `PrecinctBand`, `PacketSyntax`
 - `src/t1.rs — CblkStyle::terminates_after` (where segments end)
 - Tests: `tests/phase7_t2.rs`
 
@@ -37,5 +38,4 @@ Read from the source and checked against T.800 (11/2015 edition) A.8, B.10 and D
 - [codestream-framing](codestream-framing.md) — COD's SOP and EPH bits and each component's code-block style, from its COC or COD, set this syntax.
 
 ## Known holes / open
-- PPM and PPT, which move packet headers out of the body, are refused upstream.
 - No packet writer exists.

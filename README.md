@@ -33,7 +33,8 @@ colour specification is neither applied nor reported: samples come back as
 the codestream holds them, so an sYCC file returns Y, Cb and Cr.
 Each component may be coded differently (COC), and a region of interest
 coded with the Maxshift method (RGN) is scaled back as T.800 Annex H says.
-Packed packet headers (PPM, PPT) are still to come.
+Packet headers may sit in the tile data or be packed in the main header
+(PPM) or in tile-part headers (PPT).
 
 Sizes and counts read from the file are checked where they are read, so a
 malformed or truncated file returns a `Jp2Error`: no truncated or corrupted

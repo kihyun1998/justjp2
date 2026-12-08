@@ -27,8 +27,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   two packets decodes from the packets it has, the rest being empty, as
   B.12.3 lets its last volume be incomplete; a tile without POC whose body
   ends early is still an error.
+- `decode` reads packet headers packed in PPM marker segments in the main
+  header (A.7.4) or in PPT marker segments in tile-part headers (A.7.5),
+  each series joined in the order of its index; the bodies come from the
+  tile data. PPM gives each tile-part, in codestream order, its own entry;
+  PPT applies to its own tile only. A codestream with both, a repeated
+  index in one header, a PPM segment that ends inside an Nppm, PPM bytes
+  after the last entry that make no entry, a PPT after tile-parts whose
+  data held their own headers, and packed headers that end between two
+  packets before a tile's last are `Jp2Error::InvalidData`; packed headers
+  that end inside a packet are `Jp2Error::OutOfBounds`, as a body is. In a
+  tile with a POC, packed headers that end between two packets end the
+  tile's packets, as a body does.
 
 ### Changed
+
+- `j2k_read_header` returns `Jp2Error::InvalidData` for a PPM it cannot
+  read or a second PPM of one Zppm, as it does for a POC, where it skipped
+  PPM before.
 
 - The colour transform over components whose COC gives them different
   wavelet transforms is `Jp2Error::InvalidData`, and so is a `reduce` above
@@ -39,6 +55,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   transform, and a `tcd::ComponentCoding` per component with its
   levels, code-block size and style, precinct exponents, transform,
   quantization and ROI shift.
+- `tcd::decode_tile` takes a `tcd::TilePackets`, the tile's body and its
+  packed packet headers if any, in place of the body;
+  `t2::read_packed_packet` and `marker::read_packed_headers` are added.
 - `pi::packet_order` takes the tile's progression order volumes
   (`pi::Progression`) in place of one order; `pi::packet_count` counts the
   packets it would give.

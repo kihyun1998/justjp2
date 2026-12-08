@@ -11,6 +11,9 @@
 //! Where the code-block style terminates passes inside a contribution, one
 //! length is read per codeword segment (B.10.7.2). An SOP marker segment may
 //! precede a packet and an EPH marker follow its header, as COD allows (A.8).
+//! Where PPM or PPT carry the packet headers (A.7.4, A.7.5), the header is
+//! read from them, its EPH marker with it, and the body, with its SOP marker
+//! segment, from the tile data.
 
 use crate::bio::BioReader;
 use crate::budget::Budget;
@@ -125,18 +128,64 @@ pub fn read_packet(
     bands: &mut [PrecinctBand],
     syntax: PacketSyntax,
 ) -> Result<usize> {
-    let start = if syntax.sop && data.starts_with(&SOP.to_be_bytes()) {
-        if data.get(2..4) != Some(&[0, 4][..]) || data.len() < 6 {
-            return Err(Jp2Error::InvalidData(
-                "SOP marker segment is not 6 bytes".to_string(),
-            ));
-        }
-        6
-    } else {
-        0
-    };
-    let mut bio = BioReader::new(&data[start..]);
-    let mut pieces: Vec<(usize, usize, u32, bool)> = Vec::new();
+    let start = skip_sop(data, syntax)?;
+    let (header_len, pieces) = read_header(&data[start..], layer, bands, syntax)?;
+    read_bodies(data, start + header_len, &pieces, bands)
+}
+
+/// Read one packet of layer `layer` whose header was moved out of the tile
+/// data into PPM or PPT marker segments (T.800 A.7.4, A.7.5): the header from
+/// the start of `headers`, with its EPH marker where COD requires one, and
+/// the body from the start of `body`, after an SOP marker segment where COD
+/// allows one (A.8.1). What it carries is added to `bands` as
+/// [`read_packet`] adds it.
+///
+/// Returns the number of bytes the packet takes in `headers` and in `body`.
+///
+/// # Errors
+/// `OutOfBounds` when the header runs past `headers`; `InvalidData` when a
+/// body runs past `body`, when a required EPH marker is missing, or when a
+/// header field is outside what T.800 allows.
+pub fn read_packed_packet(
+    headers: &[u8],
+    body: &[u8],
+    layer: u32,
+    bands: &mut [PrecinctBand],
+    syntax: PacketSyntax,
+) -> Result<(usize, usize)> {
+    let (header_len, pieces) = read_header(headers, layer, bands, syntax)?;
+    let start = skip_sop(body, syntax)?;
+    let end = read_bodies(body, start, &pieces, bands)?;
+    Ok((header_len, end))
+}
+
+fn skip_sop(data: &[u8], syntax: PacketSyntax) -> Result<usize> {
+    if !syntax.sop || !data.starts_with(&SOP.to_be_bytes()) {
+        return Ok(0);
+    }
+    if data.get(2..4) != Some(&[0, 4][..]) || data.len() < 6 {
+        return Err(Jp2Error::InvalidData(
+            "SOP marker segment is not 6 bytes".to_string(),
+        ));
+    }
+    Ok(6)
+}
+
+struct Piece {
+    band: usize,
+    block: usize,
+    length: u32,
+    open: bool,
+}
+
+fn read_header(
+    data: &[u8],
+    layer: u32,
+    bands: &mut [PrecinctBand],
+    syntax: PacketSyntax,
+) -> Result<(usize, Vec<Piece>)> {
+    let mut bio = BioReader::new(data);
+    let mut pieces = Vec::new();
 
     if bio.read(1)? == 1 {
         let threshold = i32::try_from(layer)
@@ -185,7 +234,12 @@ pub fn read_packet(
                                 "code-block length field of {bits} bits"
                             )));
                         }
-                        pieces.push((band_index, index, bio.read(bits)?, open));
+                        pieces.push(Piece {
+                            band: band_index,
+                            block: index,
+                            length: bio.read(bits)?,
+                            open,
+                        });
                         open = false;
                         segment_start = pass + 1;
                     }
@@ -196,7 +250,7 @@ pub fn read_packet(
     }
     bio.inalign()?;
 
-    let mut pos = start + bio.numbytes();
+    let mut pos = bio.numbytes();
     if syntax.eph {
         if data.get(pos..pos + 2) != Some(&EPH.to_be_bytes()[..]) {
             return Err(Jp2Error::InvalidData(
@@ -205,7 +259,17 @@ pub fn read_packet(
         }
         pos += 2;
     }
-    for (band_index, index, length, open) in pieces {
+    Ok((pos, pieces))
+}
+
+fn read_bodies(
+    data: &[u8],
+    mut pos: usize,
+    pieces: &[Piece],
+    bands: &mut [PrecinctBand],
+) -> Result<usize> {
+    for piece in pieces {
+        let length = piece.length;
         let end = pos
             .checked_add(length as usize)
             .filter(|&end| end <= data.len())
@@ -214,10 +278,10 @@ pub fn read_packet(
                     "code-block contribution of {length} bytes runs past the tile data"
                 ))
             })?;
-        let block = &mut bands[band_index].blocks[index];
+        let block = &mut bands[piece.band].blocks[piece.block];
         block.data.extend_from_slice(&data[pos..end]);
         match block.segments.last_mut() {
-            Some(last) if open => *last += length as usize,
+            Some(last) if piece.open => *last += length as usize,
             _ => block.segments.push(length as usize),
         }
         pos = end;

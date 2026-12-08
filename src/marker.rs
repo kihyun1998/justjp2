@@ -427,6 +427,22 @@ pub fn read_poc(reader: &mut SliceReader, num_comps: u16) -> Result<PocMarker> {
     Ok(PocMarker { changes })
 }
 
+/// Read a PPM or PPT marker segment (after the marker code has been
+/// consumed; T.800 A.7.4, A.7.5): its index, Zppm or Zppt, and the bytes
+/// after it. `name` names the marker in an error.
+///
+/// # Errors
+/// `InvalidData` when the length leaves no byte after the index;
+/// `OutOfBounds` when the segment runs past the data.
+pub fn read_packed_headers<'a>(reader: &mut SliceReader<'a>, name: &str) -> Result<(u8, &'a [u8])> {
+    let length = reader.read_u16_be()? as usize;
+    if length < 4 {
+        return Err(Jp2Error::InvalidData(format!("{name} of {length} bytes")));
+    }
+    let index = reader.read_u8()?;
+    Ok((index, reader.read_bytes(length - 3)?))
+}
+
 /// Read QCD marker segment (after marker code has been consumed).
 pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
     let length = reader.read_u16_be()? as usize; // Lqcd

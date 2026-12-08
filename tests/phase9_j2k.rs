@@ -272,21 +272,29 @@ fn marker_segment_length() {
     assert_eq!(len_field, expected_len, "SIZ length field mismatch");
 }
 
+fn segment_len(data: &[u8], at: usize) -> usize {
+    2 + u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize
+}
+
+fn code_at(data: &[u8], at: usize) -> u16 {
+    u16::from_be_bytes([data[at], data[at + 1]])
+}
+
+fn segments_from(data: &[u8], start: usize, stop: u16) -> impl Iterator<Item = usize> + '_ {
+    std::iter::successors(Some(start), move |&at| {
+        (code_at(data, at) != stop).then(|| at + segment_len(data, at))
+    })
+}
+
 fn segment(data: &[u8], code: u16) -> usize {
-    let mut pos = 2;
-    loop {
-        let found = u16::from_be_bytes([data[pos], data[pos + 1]]);
-        if found == code {
-            return pos;
-        }
-        assert_ne!(found, SOT, "marker 0x{code:04X} not in the main header");
-        pos += 2 + u16::from_be_bytes([data[pos + 2], data[pos + 3]]) as usize;
-    }
+    segments_from(data, 2, SOT)
+        .find(|&at| code_at(data, at) == code)
+        .unwrap_or_else(|| panic!("marker 0x{code:04X} not in the main header"))
 }
 
 fn segment_bytes(data: &[u8], code: u16) -> &[u8] {
     let at = segment(data, code);
-    &data[at..at + 2 + u16::from_be_bytes([data[at + 2], data[at + 3]]) as usize]
+    &data[at..at + segment_len(data, at)]
 }
 
 fn with_segment(data: &[u8], code: u16, bytes: &[u8]) -> Vec<u8> {
@@ -351,12 +359,10 @@ fn informational_markers_are_skipped() {
 
 #[test]
 fn markers_that_change_decoding_are_refused() {
-    for (code, named) in [(PPM, "PPM"), (0xFF50, "0xFF50")] {
-        let mut bytes = code.to_be_bytes().to_vec();
-        bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
-        let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
-        assert_unsupported(&data, named);
-    }
+    let mut bytes = 0xFF50u16.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
+    let data = insert_before(&fixture("gray_lossless.j2k"), QCD, &bytes);
+    assert_unsupported(&data, "0xFF50");
 }
 
 #[test]
@@ -726,9 +732,6 @@ fn tile_part_headers_follow_figures_a4_and_a5() {
         &in_tile_part_header(&data, 1, &rgn(0, 0, 3)),
         "marker 0xFF5E in a tile-part header other than the first",
     );
-    let mut ppt = PPT.to_be_bytes().to_vec();
-    ppt.extend_from_slice(&[0x00, 0x04, 0x00, 0x00]);
-    assert_unsupported(&in_tile_part_header(&data, 0, &ppt), "0xFF61");
 }
 
 #[test]
@@ -1509,4 +1512,244 @@ fn a_poc_may_describe_more_packets_than_the_tile_body_holds() {
     layers[at + 6..at + 8].copy_from_slice(&u16::MAX.to_be_bytes());
     let described = insert_before(&layers, SOT, &poc(&[(0, 0, u16::MAX, 33, 1, 0)]));
     assert_eq!(samples(&described), samples(&data));
+}
+
+fn packed(code: u16, index: u8, headers: &[u8]) -> Vec<u8> {
+    let mut bytes = code.to_be_bytes().to_vec();
+    bytes.extend_from_slice(&(3 + headers.len() as u16).to_be_bytes());
+    bytes.push(index);
+    bytes.extend_from_slice(headers);
+    bytes
+}
+
+fn main_header_segments(data: &[u8], code: u16) -> Vec<usize> {
+    segments_from(data, 2, SOT)
+        .filter(|&at| code_at(data, at) == code)
+        .collect()
+}
+
+fn tile_part_segments(data: &[u8], tile_part: usize, code: u16) -> Vec<usize> {
+    segments_from(data, tile_parts(data)[tile_part] + 12, SOD)
+        .filter(|&at| code_at(data, at) == code)
+        .collect()
+}
+
+fn without_tile_part_segments(data: &[u8], tile_part: usize, code: u16) -> Vec<u8> {
+    let sot = tile_parts(data)[tile_part];
+    let mut kept = data.to_vec();
+    let mut removed = 0;
+    for at in tile_part_segments(data, tile_part, code).into_iter().rev() {
+        let len = segment_len(data, at);
+        kept.drain(at..at + len);
+        removed += len;
+    }
+    let psot = u32::from_be_bytes(kept[sot + 6..sot + 10].try_into().unwrap());
+    kept[sot + 6..sot + 10].copy_from_slice(&(psot - removed as u32).to_be_bytes());
+    kept
+}
+
+#[test]
+fn a_codestream_with_ppm_and_ppt_is_invalid() {
+    let data = fixture("ppm.j2k");
+    let both = in_tile_part_header(&data, 0, &packed(PPT, 0, &[0x00]));
+    assert_invalid(&both, "PPT in a codestream whose main header has PPM");
+}
+
+#[test]
+fn a_second_ppm_of_one_index_is_invalid() {
+    let mut data = fixture("ppm.j2k");
+    let at = main_header_segments(&data, PPM)[1];
+    assert_eq!(data[at + 4], 2);
+    data[at + 4] = 0;
+    assert_invalid(&data, "a second PPM with Zppm 0");
+}
+
+#[test]
+fn a_second_ppt_of_one_index_in_one_header_is_invalid() {
+    let mut data = fixture("ppt.j2k");
+    let at = tile_part_segments(&data, 0, PPT);
+    assert_eq!((data[at[0] + 4], data[at[1] + 4]), (1, 0));
+    data[at[1] + 4] = 1;
+    assert_invalid(&data, "a second PPT with Zppt 1 in a tile-part header");
+}
+
+#[test]
+fn ppt_indices_count_within_their_own_header() {
+    let data = fixture("ppt.j2k");
+    let mut renumbered = data.clone();
+    let at = tile_part_segments(&data, 1, PPT);
+    assert_eq!((data[at[0] + 4], data[at[1] + 4]), (3, 2));
+    renumbered[at[0] + 4] = 1;
+    renumbered[at[1] + 4] = 0;
+    assert_eq!(samples(&renumbered), samples(&data));
+}
+
+#[test]
+fn ppm_and_ppt_without_a_byte_after_their_index_are_invalid() {
+    let data = fixture("gray_lossless.j2k");
+    let empty = [PPM.to_be_bytes(), [0x00, 0x03]].concat();
+    assert_invalid(
+        &insert_before(&data, SOT, &[empty.as_slice(), &[0]].concat()),
+        "PPM of 3 bytes",
+    );
+    let empty = [PPT.to_be_bytes(), [0x00, 0x03]].concat();
+    assert_invalid(
+        &in_tile_part_header(&data, 0, &[empty.as_slice(), &[0]].concat()),
+        "PPT of 3 bytes",
+    );
+}
+
+fn ppm_series(data: &[u8]) -> Vec<u8> {
+    let mut segments: Vec<(u8, &[u8])> = main_header_segments(data, PPM)
+        .into_iter()
+        .map(|at| (data[at + 4], &data[at + 5..at + segment_len(data, at)]))
+        .collect();
+    segments.sort();
+    segments
+        .into_iter()
+        .flat_map(|(_, bytes)| bytes.to_vec())
+        .collect()
+}
+
+fn ppm_entry_ends(series: &[u8]) -> Vec<usize> {
+    let mut ends = Vec::new();
+    let mut at = 0;
+    while at < series.len() {
+        at += 4 + u32::from_be_bytes(series[at..at + 4].try_into().unwrap()) as usize;
+        ends.push(at);
+    }
+    ends
+}
+
+fn with_ppm(data: &[u8], pieces: &[&[u8]]) -> Vec<u8> {
+    let mut kept = data.to_vec();
+    for at in main_header_segments(data, PPM).into_iter().rev() {
+        kept.drain(at..at + segment_len(data, at));
+    }
+    let segments: Vec<u8> = pieces
+        .iter()
+        .enumerate()
+        .flat_map(|(index, piece)| packed(PPM, index as u8, piece))
+        .collect();
+    insert_before(&kept, SOT, &segments)
+}
+
+#[test]
+fn ppm_without_the_headers_of_a_tile_part_is_invalid() {
+    let data = fixture("ppm.j2k");
+    let series = ppm_series(&data);
+    let ends = ppm_entry_ends(&series);
+    assert_eq!((ends.len(), ends[11]), (12, series.len()));
+    assert_eq!(samples(&with_ppm(&data, &[&series])), samples(&data));
+    assert_invalid(
+        &with_ppm(&data, &[&series[..ends[10]]]),
+        "PPM: no Nppm for tile-part 11 of the codestream",
+    );
+}
+
+#[test]
+fn a_ppm_segment_that_ends_inside_an_nppm_is_invalid() {
+    let data = fixture("ppm.j2k");
+    let series = ppm_series(&data);
+    let entry = ppm_entry_ends(&series)[0];
+    for after in [entry, entry + 4] {
+        let cut = with_ppm(&data, &[&series[..after], &series[after..]]);
+        assert_eq!(samples(&cut), samples(&data));
+    }
+    let inside = entry + 2;
+    assert_invalid(
+        &with_ppm(&data, &[&series[..inside], &series[inside..]]),
+        "PPM: the segment with Zppm 0 ends inside an Nppm",
+    );
+}
+
+#[test]
+fn ppm_bytes_after_the_last_entry_that_make_no_entry_are_invalid() {
+    let data = fixture("ppm.j2k");
+    let series = ppm_series(&data);
+    assert_invalid(
+        &with_ppm(&data, &[&series, &[0, 0]]),
+        "PPM: the segment with Zppm 1 ends inside an Nppm",
+    );
+    assert_invalid(
+        &with_ppm(&data, &[&series, &[0, 0, 0, 10, 0x80, 0x80]]),
+        "PPM: Nppm of 10 bytes in entry 12 runs past the PPM data",
+    );
+    let data = fixture("gray_lossless.j2k");
+    assert_invalid(
+        &insert_before(&data, SOT, &packed(PPM, 0, &[0, 0, 0, 9, 0x80])),
+        "PPM: Nppm of 9 bytes in entry 0 runs past the PPM data",
+    );
+}
+
+#[test]
+fn ppm_entries_after_the_last_tile_part_are_ignored() {
+    let data = fixture("ppm.j2k");
+    let extra = insert_before(&data, SOT, &packed(PPM, 9, &[0, 0, 0, 1, 0x00]));
+    assert_eq!(samples(&extra), samples(&data));
+}
+
+#[test]
+fn packet_headers_that_end_before_the_last_packet_are_invalid() {
+    let data = fixture("ppt.j2k");
+    let short = without_tile_part_segments(&data, 2, PPT);
+    assert_invalid(
+        &short,
+        "the packet headers end before packet 18 of the tile",
+    );
+}
+
+#[test]
+fn the_packet_count_is_bounded_by_the_bytes_of_the_packed_headers() {
+    let data = fixture("ppt.j2k");
+    let mut few = data.clone();
+    for part in 0..3 {
+        few = without_tile_part_segments(&few, part, PPT);
+    }
+    let few = in_tile_part_header(&few, 0, &packed(PPT, 0, &[0x00, 0x00]));
+    assert_invalid(&few, "27 packets cannot fit in packet headers of 2 bytes");
+}
+
+#[test]
+fn ppt_after_tile_parts_whose_data_holds_their_headers_is_invalid() {
+    let data = fixture("ppt.j2k");
+    let late = without_tile_part_segments(&data, 0, PPT);
+    assert_invalid(
+        &late,
+        "PPT in tile-part 1 of tile 0 whose earlier tile-parts carry their packet headers in \
+         their data",
+    );
+}
+
+#[test]
+fn a_poc_tile_whose_data_ends_before_its_packed_headers_do_is_invalid() {
+    let data = fixture("ppt_poc.j2k");
+    let parts = tile_parts(&data);
+    let body = parts[1] - 4;
+    assert_eq!(data[body - 2..body], [0xFF, 0x93]);
+    let mut cut = [&data[..body], &data[parts[1]..]].concat();
+    let psot = u32::from_be_bytes(cut[parts[0] + 6..parts[0] + 10].try_into().unwrap());
+    cut[parts[0] + 6..parts[0] + 10].copy_from_slice(&(psot - 4).to_be_bytes());
+    assert_invalid(
+        &cut,
+        "code-block contribution of 4 bytes runs past the tile data",
+    );
+}
+
+#[test]
+fn a_poc_tile_whose_packed_headers_end_inside_a_packet_is_refused() {
+    let data = fixture("ppt_poc.j2k");
+    let at = tile_part_segments(&data, 0, PPT)[1];
+    assert_eq!(data[at + 4], 0);
+    let headers = &data[at + 5..at + 5 + 6];
+    assert_eq!(headers, [0x80, 0x80, 0x80, 0x80, 0xD2, 0x00]);
+    let mut bare = without_tile_part_segments(&data, 1, PPT);
+    bare = without_tile_part_segments(&bare, 0, PPT);
+    let whole = in_tile_part_header(&bare, 0, &packed(PPT, 0, headers));
+    assert!(j2k::j2k_decode(&whole).is_ok());
+    let cut = in_tile_part_header(&bare, 0, &packed(PPT, 0, &headers[..5]));
+    assert!(matches!(
+        j2k::j2k_decode(&cut),
+        Err(Jp2Error::OutOfBounds { .. })
+    ));
 }

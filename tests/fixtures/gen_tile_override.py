@@ -12,6 +12,15 @@ def segments(data):
         pos += 2 + length
 
 
+def first_sot(data):
+    return [pos for marker, pos in segments(data) if marker == 0xFF90][0]
+
+
+def tile_part(tile, part, parts, header, body):
+    psot = 12 + len(header) + 2 + len(body)
+    return struct.pack(">HHHIBB", 0xFF90, 10, tile, psot, part, parts) + header + b"\xff\x93" + body
+
+
 def main_header(data):
     found = {marker: pos for marker, pos in segments(data)}
     first_sot = found[0xFF90]
