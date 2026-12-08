@@ -33,12 +33,6 @@ fn prog_order_invalid() {
 }
 
 #[test]
-fn color_space_default() {
-    let cs: ColorSpace = Default::default();
-    assert_eq!(cs, ColorSpace::Unknown);
-}
-
-#[test]
 fn codec_format_variants() {
     assert_ne!(CodecFormat::J2k, CodecFormat::Jp2);
     assert_eq!(CodecFormat::J2k as u8, 0);

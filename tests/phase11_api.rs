@@ -3,7 +3,9 @@ mod common;
 
 use common::fixture;
 use justjp2::types::CodecFormat;
-use justjp2::{decode, decode_with_reduce, encode, Component, EncodeParams, Image, Jp2Error};
+use justjp2::{
+    decode, decode_with_reduce, encode, ChannelType, Component, EncodeParams, Image, Jp2Error,
+};
 
 fn gray_image(width: u32, height: u32) -> Image {
     let data = (0..width * height).map(|i| (i % 256) as i32).collect();
@@ -22,7 +24,9 @@ fn gray_image(width: u32, height: u32) -> Image {
             signed: false,
             dx: 1,
             dy: 1,
+            channel_type: ChannelType::Unspecified,
         }],
+        color: None,
     }
 }
 

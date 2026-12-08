@@ -11,7 +11,7 @@
 ## Design model
 Read from the source and run, 2026-12-03.
 - It decodes the whole image with `decode`, then copies the rectangle out. No tile, precinct or code-block is skipped, so cost and memory are those of a full decode.
-- Region coordinates are the pixel coordinates of the decoded image, (0, 0) being the image area's corner (`Image.x0`, `y0`). Each component keeps the samples whose reference grid points fall inside the region: both edges are moved to the reference grid by adding the image's corner, divided by the component's `dx` / `dy` rounding up, as B-1 does, and taken relative to the component's first sample. The returned `Image` and each `Component` carry the region's corner in the same terms.
+- Region coordinates are the pixel coordinates of the decoded image, (0, 0) being the image area's corner (`Image.x0`, `y0`). Each component keeps the samples whose reference grid points fall inside the region: both edges are moved to the reference grid by adding the image's corner, divided by the component's `dx` / `dy` rounding up, as B-1 does, and taken relative to the component's first sample. The returned `Image` and each `Component` carry the region's corner in the same terms, and keep the decoded image's `color` and each component's `channel_type` (`tests/phase10_jp2.rs — a_region_keeps_the_colour_space_and_channel_types`, #14).
 - The region must be non-empty and inside the image, else `InvalidData`.
 - Input bound: the same as [public-api](public-api.md); the crop adds one allocation of the region size.
 

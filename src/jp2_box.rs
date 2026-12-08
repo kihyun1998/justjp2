@@ -3,6 +3,7 @@
 /// JP2 wraps a J2K codestream in a box-based file format (ISO 15444-1 Annex I).
 use crate::error::{Jp2Error, Result};
 use crate::stream::{SliceReader, VecWriter};
+use crate::ColorSpec;
 
 // ── Box type constants (4-byte big-endian) ──
 
@@ -132,18 +133,6 @@ pub fn write_ihdr(writer: &mut VecWriter, ihdr: &IhdrBox) {
 
 // ── Color Specification Box (COLR) ──
 
-#[derive(Debug, Clone)]
-pub struct ColrBox {
-    /// 1 = enumerated colorspace, 2 = ICC profile
-    pub method: u8,
-    pub precedence: u8,
-    pub approx: u8,
-    /// If method == 1: 16=sRGB, 17=grayscale, 18=YCC
-    pub enum_cs: Option<u32>,
-    /// If method == 2: raw ICC profile data
-    pub icc_profile: Option<Vec<u8>>,
-}
-
 /// Enumerated color space: sRGB
 pub const CS_SRGB: u32 = 16;
 /// Enumerated color space: grayscale
@@ -151,57 +140,42 @@ pub const CS_GRAYSCALE: u32 = 17;
 /// Enumerated color space: YCC
 pub const CS_YCC: u32 = 18;
 
-/// Read a COLR box payload.
-/// `payload_len` is the number of bytes in the box content.
-pub fn read_colr(reader: &mut SliceReader, payload_len: usize) -> Result<ColrBox> {
-    let method = reader.read_u8()?;
-    let precedence = reader.read_u8()?;
-    let approx = reader.read_u8()?;
-
-    match method {
-        1 => {
-            let enum_cs = reader.read_u32_be()?;
-            Ok(ColrBox {
-                method,
-                precedence,
-                approx,
-                enum_cs: Some(enum_cs),
-                icc_profile: None,
-            })
-        }
-        2 => {
-            let profile_len = payload_len.saturating_sub(3);
-            let profile = reader.read_bytes(profile_len)?.to_vec();
-            Ok(ColrBox {
-                method,
-                precedence,
-                approx,
-                enum_cs: None,
-                icc_profile: Some(profile),
-            })
-        }
-        _ => Err(Jp2Error::UnsupportedFeature(format!(
-            "COLR method {method}"
-        ))),
+/// Read a COLR box's content (T.800 I.5.3.3): method 1 as its EnumCS,
+/// method 2 as its ICC profile, and `None` for any other method, which
+/// I.5.3.3 says to ignore. Bytes past EnumCS are ignored.
+///
+/// # Errors
+/// `InvalidData` for content shorter than METH, PREC and APPROX, or of
+/// method 1 without the four bytes of EnumCS.
+pub fn read_colr(body: &[u8]) -> Result<Option<ColorSpec>> {
+    match body {
+        [1, _, _, rest @ ..] => match rest {
+            [a, b, c, d, ..] => Ok(Some(ColorSpec::Enumerated(u32::from_be_bytes([
+                *a, *b, *c, *d,
+            ])))),
+            _ => Err(Jp2Error::InvalidData(
+                "colr: method 1 without its EnumCS".to_string(),
+            )),
+        },
+        [2, _, _, profile @ ..] => Ok(Some(ColorSpec::Icc(profile.to_vec()))),
+        [_, _, _, ..] => Ok(None),
+        _ => Err(Jp2Error::InvalidData(
+            "colr: shorter than METH, PREC and APPROX".to_string(),
+        )),
     }
 }
 
-/// Write a COLR box payload.
-pub fn write_colr(writer: &mut VecWriter, colr: &ColrBox) {
-    writer.write_u8(colr.method);
-    writer.write_u8(colr.precedence);
-    writer.write_u8(colr.approx);
-    match colr.method {
-        1 => {
-            if let Some(cs) = colr.enum_cs {
-                writer.write_u32_be(cs);
-            }
+/// Write a COLR box's content: the method of `color`, PREC and APPROX of
+/// 0, then its EnumCS or its ICC profile.
+pub fn write_colr(writer: &mut VecWriter, color: &ColorSpec) {
+    match color {
+        ColorSpec::Enumerated(cs) => {
+            writer.write_bytes(&[1, 0, 0]);
+            writer.write_u32_be(*cs);
         }
-        2 => {
-            if let Some(ref icc) = colr.icc_profile {
-                writer.write_bytes(icc);
-            }
+        ColorSpec::Icc(profile) => {
+            writer.write_bytes(&[2, 0, 0]);
+            writer.write_bytes(profile);
         }
-        _ => {}
     }
 }

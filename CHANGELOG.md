@@ -39,8 +39,61 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   that end inside a packet are `Jp2Error::OutOfBounds`, as a body is. In a
   tile with a POC, packed headers that end between two packets end the
   tile's packets, as a body does.
+- `decode` applies a JP2 file's palette and component mapping (T.800
+  I.5.3.4, I.5.3.5): each channel the mapping names is a codestream
+  component used directly or mapped through a palette column, with the
+  column's depth and signedness. A palette index outside the palette takes
+  its first or last entry, as OpenJPEG does.
+- `decode` applies a JP2 file's channel definition (I.5.3.6): each colour
+  channel moves to the index of its colour, less one, by the swaps
+  OpenJPEG 2.5.4 makes, and each channel's type is returned.
+- `Image::color` returns a JP2 file's first colour specification, as
+  `ColorSpec::Enumerated` with its `EnumCS` value or `ColorSpec::Icc` with
+  the profile's bytes; it is `None` for a codestream. No colour conversion
+  is made.
+- `Component::channel_type` returns what a channel's samples mean, a
+  `ChannelType`: as a JP2 channel definition says, `Color` for every
+  channel of a JP2 file without one, and `Unspecified` for every component
+  of a codestream.
+- `jp2::jp2_read` returns a `jp2::Jp2File`, the codestream with the JP2
+  header's colour specification, palette, component mapping and channel
+  definition in private fields, `Jp2File::codestream` gives the codestream,
+  and `Jp2File::apply` applies the header to a decoded image;
+  `jp2::jp2_decode_with_budget` decodes a JP2 file under a `Budget`, which
+  is charged for each channel the palette and mapping make.
 
 ### Changed
+
+- **Breaking:** `Image` has a `color` field and `Component` a
+  `channel_type` field. A caller that builds either with a struct literal
+  adds them (`color: None`, `channel_type: ChannelType::Unspecified` for a
+  codestream's values); one that only reads them, as `justpdf` does,
+  changes nothing.
+- **Breaking:** `jp2::jp2_codestream` is removed; `jp2::jp2_read(data)?
+  .codestream()` gives the same bytes.
+- **Breaking:** `jp2_box::read_colr` takes a colour specification box's
+  content and returns `Option<ColorSpec>`, `None` for a method other than
+  1 or 2, which it refused before; `jp2_box::write_colr` takes a
+  `ColorSpec`; `jp2_box::ColrBox` is removed. `read_colr` is the parser
+  `decode` uses.
+- **Breaking:** `types::ColorSpace` is removed; nothing used it, and
+  `ColorSpec` is the colour type.
+- A JP2 file with a palette, component mapping or channel definition is
+  decoded instead of refused with `Jp2Error::UnsupportedFeature`. One whose
+  palette, mapping or channel definition breaks Annex I is
+  `Jp2Error::InvalidData`: a palette without a mapping or the reverse, one
+  of them twice, a box too short for its fields, a reserved value, a
+  mapping to a component or column that is not there, and a channel
+  definition that names a channel or colour past the channels, leaves a
+  channel out, or gives two channels one type and association other than
+  65 535. A palette column deeper than 30 bits, and a channel described
+  with two types, are `Jp2Error::UnsupportedFeature`.
+- The first colour specification box is the one returned, and one whose
+  method is neither 1 nor 2 is ignored, as I.5.3.3 says; before, a later
+  box replaced an earlier one and such a method was refused.
+- Each JP2 header box is read from its own bytes, so a colour
+  specification longer than its fields no longer has its last bytes read as
+  the next box.
 
 - `j2k_read_header` returns `Jp2Error::InvalidData` for a PPM it cannot
   read or a second PPM of one Zppm, as it does for a POC, where it skipped

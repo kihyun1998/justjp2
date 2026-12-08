@@ -1,6 +1,7 @@
 /// Phase 10: JP2 File Format tests
 use justjp2::jp2_box::*;
 use justjp2::stream::{SliceReader, VecWriter};
+use justjp2::ColorSpec;
 
 // ── Box header tests ──
 
@@ -80,16 +81,9 @@ fn read_ihdr_box() {
 #[test]
 fn read_colr_box_enum() {
     let mut w = VecWriter::new();
-    let colr = ColrBox {
-        method: 1,
-        precedence: 0,
-        approx: 0,
-        enum_cs: Some(CS_SRGB),
-        icc_profile: None,
-    };
     let payload_len = 7u64; // method(1) + prec(1) + approx(1) + enum_cs(4)
     write_box_header(&mut w, JP2_COLR, payload_len);
-    write_colr(&mut w, &colr);
+    write_colr(&mut w, &ColorSpec::Enumerated(CS_SRGB));
 
     let data = w.into_vec();
     let mut reader = SliceReader::new(&data);
@@ -97,10 +91,11 @@ fn read_colr_box_enum() {
     assert_eq!(header.box_type, JP2_COLR);
 
     let content_len = header.length as usize - header.header_size as usize;
-    let parsed = read_colr(&mut reader, content_len).unwrap();
-    assert_eq!(parsed.method, 1);
-    assert_eq!(parsed.enum_cs, Some(CS_SRGB));
-    assert!(parsed.icc_profile.is_none());
+    let body = reader.read_bytes(content_len).unwrap();
+    assert_eq!(
+        read_colr(body).unwrap(),
+        Some(ColorSpec::Enumerated(CS_SRGB))
+    );
 }
 
 #[test]
@@ -149,16 +144,7 @@ fn nested_jp2h_box() {
     // COLR sub-box
     let colr_payload = 7u64;
     write_box_header(&mut inner, JP2_COLR, colr_payload);
-    write_colr(
-        &mut inner,
-        &ColrBox {
-            method: 1,
-            precedence: 0,
-            approx: 0,
-            enum_cs: Some(CS_GRAYSCALE),
-            icc_profile: None,
-        },
-    );
+    write_colr(&mut inner, &ColorSpec::Enumerated(CS_GRAYSCALE));
 
     let inner_data = inner.into_vec();
 
@@ -188,38 +174,32 @@ fn nested_jp2h_box() {
     let colr_hdr = read_box_header(&mut reader).unwrap();
     assert_eq!(colr_hdr.box_type, JP2_COLR);
     let content_len = colr_hdr.length as usize - colr_hdr.header_size as usize;
-    let colr = read_colr(&mut reader, content_len).unwrap();
-    assert_eq!(colr.enum_cs, Some(CS_GRAYSCALE));
+    let colr = read_colr(reader.read_bytes(content_len).unwrap()).unwrap();
+    assert_eq!(colr, Some(ColorSpec::Enumerated(CS_GRAYSCALE)));
 
     assert_eq!(reader.tell(), jp2h_end);
 }
 
 #[test]
 fn read_colr_box_icc() {
-    // Write a COLR box with method=2 (ICC profile)
     let fake_icc = vec![0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08];
     let mut writer = VecWriter::new();
-    let colr = ColrBox {
-        method: 2,
-        precedence: 0,
-        approx: 0,
-        enum_cs: None,
-        icc_profile: Some(fake_icc.clone()),
-    };
     let payload_len = 3 + fake_icc.len() as u64; // method(1) + prec(1) + approx(1) + icc
     write_box_header(&mut writer, JP2_COLR, payload_len);
-    write_colr(&mut writer, &colr);
+    write_colr(&mut writer, &ColorSpec::Icc(fake_icc.clone()));
     let data = writer.into_vec();
 
-    // Read it back
     let mut reader = SliceReader::new(&data);
     let hdr = read_box_header(&mut reader).unwrap();
     assert_eq!(hdr.box_type, JP2_COLR);
     let content_len = hdr.length as usize - hdr.header_size as usize;
-    let parsed = read_colr(&mut reader, content_len).unwrap();
-    assert_eq!(parsed.method, 2);
-    assert!(parsed.enum_cs.is_none());
-    assert_eq!(parsed.icc_profile.as_ref().unwrap(), &fake_icc);
+    let body = reader.read_bytes(content_len).unwrap();
+    assert_eq!(read_colr(body).unwrap(), Some(ColorSpec::Icc(fake_icc)));
+}
+
+#[test]
+fn read_colr_box_of_another_method_is_none() {
+    assert_eq!(read_colr(&[3, 0, 0, 0, 0, 0, 16]).unwrap(), None);
 }
 
 #[test]
@@ -242,32 +222,6 @@ fn extended_length_box() {
     assert_eq!(body, &payload[..]);
 }
 
-#[test]
-fn icc_profile_passthrough() {
-    // Test ICC profile COLR box roundtrip.
-    let fake_icc = vec![0x10; 256]; // 256-byte fake ICC profile
-    let mut writer = VecWriter::new();
-    let colr_in = ColrBox {
-        method: 2,
-        precedence: 0,
-        approx: 0,
-        enum_cs: None,
-        icc_profile: Some(fake_icc.clone()),
-    };
-    let payload_len = 3 + fake_icc.len() as u64;
-    write_box_header(&mut writer, JP2_COLR, payload_len);
-    write_colr(&mut writer, &colr_in);
-    let data = writer.into_vec();
-
-    let mut reader = SliceReader::new(&data);
-    let hdr = read_box_header(&mut reader).unwrap();
-    let content_len = hdr.length as usize - hdr.header_size as usize;
-    let colr_out = read_colr(&mut reader, content_len).unwrap();
-
-    assert_eq!(colr_out.method, 2);
-    assert_eq!(colr_out.icc_profile.unwrap(), fake_icc);
-}
-
 mod common;
 
 fn with_jp2h_sub_box(extra: &[u8]) -> Vec<u8> {
@@ -287,21 +241,6 @@ fn sub_box(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
     b.extend_from_slice(kind);
     b.extend_from_slice(content);
     b
-}
-
-#[test]
-fn palette_and_channel_boxes_are_refused() {
-    let pclr = sub_box(b"pclr", &[0, 2, 1, 7, 0, 255]);
-    let cmap = sub_box(b"cmap", &[0, 0, 1, 0]);
-    let cdef = sub_box(b"cdef", &[0, 1, 0, 0, 0, 0, 0, 1]);
-    for (name, extra) in [("pclr", &pclr), ("cmap", &cmap), ("cdef", &cdef)] {
-        match justjp2::decode(&with_jp2h_sub_box(extra)) {
-            Err(justjp2::Jp2Error::UnsupportedFeature(msg)) => {
-                assert!(msg.contains(name), "{name}: message {msg:?}")
-            }
-            other => panic!("{name}: expected UnsupportedFeature, got {other:?}"),
-        }
-    }
 }
 
 #[test]
@@ -333,4 +272,455 @@ fn box_lengths_shorter_than_the_header_or_past_the_container_are_invalid() {
             other => panic!("expected InvalidData naming the box length, got {other:?}"),
         }
     }
+}
+
+fn jp2(header: &[Vec<u8>]) -> Vec<u8> {
+    jp2_around(&common::fixture("gray_lossless.j2k"), header)
+}
+
+fn jp2_around(codestream: &[u8], header: &[Vec<u8>]) -> Vec<u8> {
+    let mut ihdr = VecWriter::new();
+    write_ihdr(
+        &mut ihdr,
+        &IhdrBox {
+            height: 23,
+            width: 29,
+            num_comps: 1,
+            bpc: 7,
+            compression: 7,
+            unk_colorspace: 0,
+            ipr: 0,
+        },
+    );
+    let mut jp2h = sub_box(b"ihdr", &ihdr.into_vec());
+    for b in header {
+        jp2h.extend_from_slice(b);
+    }
+    let mut out = sub_box(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]);
+    out.extend(sub_box(b"ftyp", b"jp2 \0\0\0\0jp2 "));
+    out.extend(sub_box(b"jp2h", &jp2h));
+    out.extend(sub_box(b"jp2c", codestream));
+    out
+}
+
+fn colr_enum(cs: u32) -> Vec<u8> {
+    let mut c = vec![1, 0, 0];
+    c.extend_from_slice(&cs.to_be_bytes());
+    sub_box(b"colr", &c)
+}
+
+fn pclr(entries: u16, depths: &[u8], table: &[u8]) -> Vec<u8> {
+    let mut c = entries.to_be_bytes().to_vec();
+    c.push(depths.len() as u8);
+    c.extend_from_slice(depths);
+    c.extend_from_slice(table);
+    sub_box(b"pclr", &c)
+}
+
+fn byte_palette(columns: &[fn(u32) -> u8]) -> Vec<u8> {
+    let depths = vec![7; columns.len()];
+    let table: Vec<u8> = (0..256)
+        .flat_map(|j| columns.iter().map(move |f| f(j)))
+        .collect();
+    pclr(256, &depths, &table)
+}
+
+fn cmap(channels: &[(u16, u8, u8)]) -> Vec<u8> {
+    let c: Vec<u8> = channels
+        .iter()
+        .flat_map(|&(cmp, mtyp, pcol)| {
+            let mut e = cmp.to_be_bytes().to_vec();
+            e.extend_from_slice(&[mtyp, pcol]);
+            e
+        })
+        .collect();
+    sub_box(b"cmap", &c)
+}
+
+fn cdef(descriptions: &[(u16, u16, u16)]) -> Vec<u8> {
+    let mut c = (descriptions.len() as u16).to_be_bytes().to_vec();
+    for &(cn, typ, asoc) in descriptions {
+        for v in [cn, typ, asoc] {
+            c.extend_from_slice(&v.to_be_bytes());
+        }
+    }
+    sub_box(b"cdef", &c)
+}
+
+fn indices() -> Vec<i32> {
+    justjp2::decode(&common::fixture("gray_lossless.j2k"))
+        .unwrap()
+        .components
+        .remove(0)
+        .data
+}
+
+fn decode(header: &[Vec<u8>]) -> justjp2::Image {
+    justjp2::decode(&jp2(header)).unwrap_or_else(|e| panic!("decode failed: {e:?}"))
+}
+
+fn assert_invalid(label: &str, header: &[Vec<u8>]) {
+    match justjp2::decode(&jp2(header)) {
+        Err(justjp2::Jp2Error::InvalidData(_)) => {}
+        other => panic!("{label}: expected InvalidData, got {other:?}"),
+    }
+}
+
+const THREE: [fn(u32) -> u8; 3] = [|j| j as u8, |j| (255 - j) as u8, |j| (j / 2) as u8];
+
+#[test]
+fn the_index_range_covers_the_palette() {
+    let index = indices();
+    assert!(index.contains(&0) && index.iter().any(|&v| v > 3));
+}
+
+#[test]
+fn palette_entries_are_read_from_their_low_bits_and_signed_columns_sign_extended() {
+    let table: Vec<u8> = (0..256u32)
+        .flat_map(|j| {
+            let wide = ((j * 5) % 1024) as u16;
+            let [hi, lo] = wide.to_be_bytes();
+            [hi, lo, 0xE0 | (j % 32) as u8]
+        })
+        .collect();
+    let image = decode(&[
+        colr_enum(16),
+        pclr(256, &[0x89, 0x04], &table),
+        cmap(&[(0, 1, 0), (0, 1, 1)]),
+    ]);
+    let (wide, narrow) = (&image.components[0], &image.components[1]);
+    assert_eq!((wide.precision, wide.signed), (10, true));
+    assert_eq!((narrow.precision, narrow.signed), (5, false));
+    for (i, &v) in indices().iter().enumerate() {
+        let raw = (v * 5) % 1024;
+        let signed = if raw >= 512 { raw - 1024 } else { raw };
+        assert_eq!(wide.data[i], signed, "sample {i}, index {v}");
+        assert_eq!(narrow.data[i], v % 32, "sample {i}, index {v}");
+    }
+}
+
+#[test]
+fn an_index_past_the_palette_takes_its_last_entry() {
+    let image = decode(&[
+        colr_enum(17),
+        pclr(4, &[7], &[10, 20, 30, 40]),
+        cmap(&[(0, 1, 0)]),
+    ]);
+    let expected: Vec<i32> = indices()
+        .iter()
+        .map(|&v| [10, 20, 30, 40][v.clamp(0, 3) as usize])
+        .collect();
+    assert_eq!(image.components[0].data, expected);
+}
+
+#[test]
+fn a_negative_index_takes_the_first_palette_entry() {
+    let codestream = common::fixture("roi_maxshift.j2k");
+    let index = justjp2::decode(&codestream)
+        .unwrap()
+        .components
+        .remove(0)
+        .data;
+    assert!(index.iter().any(|&v| v < 0) && index.iter().any(|&v| v > 3));
+    let data = jp2_around(
+        &codestream,
+        &[
+            colr_enum(17),
+            pclr(4, &[7], &[10, 20, 30, 40]),
+            cmap(&[(0, 1, 0)]),
+        ],
+    );
+    let image = justjp2::decode(&data).unwrap();
+    let expected: Vec<i32> = index
+        .iter()
+        .map(|&v| match v {
+            ..=0 => 10,
+            1 => 20,
+            2 => 30,
+            _ => 40,
+        })
+        .collect();
+    assert_eq!(image.components[0].data, expected);
+}
+
+#[test]
+fn a_component_mapping_may_use_a_component_directly_beside_the_palette() {
+    let image = decode(&[
+        colr_enum(16),
+        byte_palette(&[|j| (255 - j) as u8]),
+        cmap(&[(0, 1, 0), (0, 0, 0)]),
+    ]);
+    let index = indices();
+    assert_eq!(image.components.len(), 2);
+    assert_eq!(image.components[1].data, index);
+    let mapped: Vec<i32> = index.iter().map(|&v| 255 - v).collect();
+    assert_eq!(image.components[0].data, mapped);
+}
+
+#[test]
+fn the_component_mapping_may_come_before_the_palette() {
+    let palette = byte_palette(&THREE);
+    let mapping = cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]);
+    let after = decode(&[colr_enum(16), palette.clone(), mapping.clone()]);
+    let before = decode(&[colr_enum(16), mapping, palette]);
+    assert_eq!(before.components.len(), 3);
+    for (a, b) in after.components.iter().zip(&before.components) {
+        assert_eq!(a.data, b.data);
+    }
+}
+
+#[test]
+fn a_palette_column_deeper_than_30_bits_is_unsupported() {
+    let table: Vec<u8> = (0..4u8).flat_map(|j| [0, 0, 0, j]).collect();
+    let mapping = cmap(&[(0, 1, 0)]);
+    let image = decode(&[colr_enum(17), pclr(4, &[29], &table), mapping.clone()]);
+    assert_eq!(image.components[0].precision, 30);
+    match justjp2::decode(&jp2(&[colr_enum(17), pclr(4, &[30], &table), mapping])) {
+        Err(justjp2::Jp2Error::UnsupportedFeature(msg)) => assert!(msg.contains("31"), "{msg}"),
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}
+
+#[test]
+fn palettes_and_mappings_that_break_annex_i_are_invalid() {
+    let palette = || byte_palette(&THREE);
+    let mapping = || cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]);
+    let cases: Vec<(&str, Vec<Vec<u8>>)> = vec![
+        ("palette without mapping", vec![palette()]),
+        ("mapping without palette", vec![cmap(&[(0, 0, 0)])]),
+        ("two palettes", vec![palette(), palette(), mapping()]),
+        ("two mappings", vec![palette(), mapping(), mapping()]),
+        ("no entries", vec![pclr(0, &[7], &[]), cmap(&[(0, 1, 0)])]),
+        (
+            "1025 entries",
+            vec![pclr(1025, &[7], &[0; 1025]), cmap(&[(0, 1, 0)])],
+        ),
+        ("no columns", vec![pclr(1, &[], &[]), cmap(&[(0, 0, 0)])]),
+        (
+            "entries cut short",
+            vec![pclr(4, &[7], &[1, 2, 3]), cmap(&[(0, 1, 0)])],
+        ),
+        (
+            "mapping length",
+            vec![palette(), sub_box(b"cmap", &[0, 0, 1, 0, 0, 0])],
+        ),
+        ("empty mapping", vec![palette(), sub_box(b"cmap", &[])]),
+        (
+            "component past the image",
+            vec![palette(), cmap(&[(1, 1, 0), (0, 1, 1), (0, 1, 2)])],
+        ),
+        (
+            "column past the palette",
+            vec![palette(), cmap(&[(0, 1, 3)])],
+        ),
+        ("reserved mapping type", vec![palette(), cmap(&[(0, 2, 0)])]),
+        (
+            "direct use with a column",
+            vec![palette(), cmap(&[(0, 1, 0), (0, 0, 1)])],
+        ),
+    ];
+    for (label, header) in cases {
+        assert_invalid(label, &header);
+    }
+}
+
+fn three_channels(descriptions: &[(u16, u16, u16)]) -> justjp2::Image {
+    decode(&[
+        colr_enum(16),
+        byte_palette(&THREE),
+        cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]),
+        cdef(descriptions),
+    ])
+}
+
+fn column(c: usize) -> Vec<i32> {
+    indices()
+        .iter()
+        .map(|&v| i32::from(THREE[c](v as u32)))
+        .collect()
+}
+
+#[test]
+fn a_channel_definition_puts_each_colour_at_its_index() {
+    let image = three_channels(&[(0, 0, 3), (1, 0, 2), (2, 0, 1)]);
+    let data: Vec<&Vec<i32>> = image.components.iter().map(|c| &c.data).collect();
+    assert_eq!(data, [&column(2), &column(1), &column(0)]);
+}
+
+#[test]
+fn an_opacity_channel_keeps_its_type_when_a_colour_takes_its_place() {
+    use justjp2::ChannelType::{Color, Opacity};
+    let image = three_channels(&[(0, 1, 0), (1, 0, 1), (2, 0, 2)]);
+    let data: Vec<&Vec<i32>> = image.components.iter().map(|c| &c.data).collect();
+    assert_eq!(data, [&column(1), &column(2), &column(0)]);
+    let types: Vec<_> = image.components.iter().map(|c| c.channel_type).collect();
+    assert_eq!(types, [Color, Color, Opacity]);
+}
+
+#[test]
+fn each_channel_type_is_returned() {
+    use justjp2::ChannelType::{Color, PremultipliedOpacity, Unspecified};
+    let image = three_channels(&[(0, 0, 1), (1, 2, 0), (2, 65535, 65535)]);
+    let types: Vec<_> = image.components.iter().map(|c| c.channel_type).collect();
+    assert_eq!(types, [Color, PremultipliedOpacity, Unspecified]);
+}
+
+#[test]
+fn without_a_channel_definition_every_channel_is_a_colour() {
+    let image = decode(&[
+        colr_enum(16),
+        byte_palette(&THREE),
+        cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]),
+    ]);
+    assert!(image
+        .components
+        .iter()
+        .all(|c| c.channel_type == justjp2::ChannelType::Color));
+}
+
+#[test]
+fn channel_definitions_that_break_annex_i_are_invalid() {
+    let two = || {
+        vec![
+            colr_enum(16),
+            byte_palette(&THREE[..2]),
+            cmap(&[(0, 1, 0), (0, 1, 1)]),
+        ]
+    };
+    let with = |mut header: Vec<Vec<u8>>, extra: Vec<u8>| {
+        header.push(extra);
+        header
+    };
+    let cases: Vec<(&str, Vec<Vec<u8>>)> = vec![
+        ("no descriptions", vec![colr_enum(17), cdef(&[])]),
+        (
+            "cut short",
+            vec![colr_enum(17), sub_box(b"cdef", &[0, 2, 0, 0, 0, 0, 0, 1])],
+        ),
+        (
+            "channel past the image",
+            vec![colr_enum(17), cdef(&[(1, 0, 1)])],
+        ),
+        (
+            "colour past the channels",
+            vec![colr_enum(17), cdef(&[(0, 0, 2)])],
+        ),
+        ("reserved type", vec![colr_enum(17), cdef(&[(0, 3, 1)])]),
+        (
+            "two definitions",
+            vec![colr_enum(17), cdef(&[(0, 0, 1)]), cdef(&[(0, 0, 1)])],
+        ),
+        ("a channel left out", with(two(), cdef(&[(0, 0, 1)]))),
+        (
+            "one colour twice",
+            with(two(), cdef(&[(0, 0, 1), (1, 0, 1)])),
+        ),
+        (
+            "two opacity channels for one colour",
+            vec![
+                colr_enum(16),
+                byte_palette(&THREE),
+                cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]),
+                cdef(&[(0, 0, 1), (1, 1, 1), (2, 1, 1)]),
+            ],
+        ),
+    ];
+    for (label, header) in cases {
+        assert_invalid(label, &header);
+    }
+}
+
+#[test]
+fn a_channel_described_twice_the_same_way_is_one_channel() {
+    let once = three_channels(&[(0, 0, 3), (1, 0, 2), (2, 0, 1)]);
+    let twice = three_channels(&[(0, 0, 3), (0, 0, 3), (1, 0, 2), (2, 0, 1)]);
+    let data = |i: &justjp2::Image| {
+        i.components
+            .iter()
+            .map(|c| c.data.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(data(&twice), data(&once));
+}
+
+#[test]
+fn channels_of_unspecified_type_or_association_may_share_it() {
+    use justjp2::ChannelType::{Color, Opacity, Unspecified};
+    let image = three_channels(&[(0, 0, 1), (1, 65535, 1), (2, 65535, 1)]);
+    let types: Vec<_> = image.components.iter().map(|c| c.channel_type).collect();
+    assert_eq!(types, [Color, Unspecified, Unspecified]);
+    let image = three_channels(&[(0, 0, 1), (1, 1, 65535), (2, 1, 65535)]);
+    let types: Vec<_> = image.components.iter().map(|c| c.channel_type).collect();
+    assert_eq!(types, [Color, Opacity, Opacity]);
+}
+
+#[test]
+fn a_channel_described_with_two_types_is_unsupported() {
+    let header = [
+        colr_enum(16),
+        byte_palette(&THREE[..2]),
+        cmap(&[(0, 1, 0), (0, 1, 1)]),
+        cdef(&[(0, 0, 1), (0, 1, 0), (1, 0, 2)]),
+    ];
+    match justjp2::decode(&jp2(&header)) {
+        Err(justjp2::Jp2Error::UnsupportedFeature(msg)) => {
+            assert!(msg.contains("channel 0"), "{msg}")
+        }
+        other => panic!("expected UnsupportedFeature, got {other:?}"),
+    }
+}
+
+#[test]
+fn the_first_colour_specification_is_returned() {
+    use justjp2::ColorSpec::{Enumerated, Icc};
+    let mut long = vec![1, 0, 0, 0, 0, 0, 16];
+    long.extend_from_slice(&[0xAA; 9]);
+    let mut icc = vec![2, 0, 0];
+    icc.extend_from_slice(b"profile bytes");
+    for (label, header, expected) in [
+        (
+            "first of two",
+            vec![colr_enum(16), colr_enum(17)],
+            Some(Enumerated(16)),
+        ),
+        (
+            "after a method it ignores",
+            vec![sub_box(b"colr", &[3, 0, 0, 9]), colr_enum(18)],
+            Some(Enumerated(18)),
+        ),
+        (
+            "longer than its fields",
+            vec![sub_box(b"colr", &long), sub_box(b"res ", &[])],
+            Some(Enumerated(16)),
+        ),
+        (
+            "an ICC profile",
+            vec![sub_box(b"colr", &icc)],
+            Some(Icc(b"profile bytes".to_vec())),
+        ),
+        ("none", vec![], None),
+    ] {
+        assert_eq!(decode(&header).color, expected, "{label}");
+    }
+}
+
+#[test]
+fn colour_specifications_too_short_for_their_fields_are_invalid() {
+    assert_invalid("no method", &[sub_box(b"colr", &[1, 0])]);
+    assert_invalid("no colour space", &[sub_box(b"colr", &[1, 0, 0, 0, 16])]);
+}
+
+#[test]
+fn a_region_keeps_the_colour_space_and_channel_types() {
+    let data = common::fixture("cdef_alpha.jp2");
+    let full = justjp2::decode(&data).unwrap();
+    let region = justjp2::decode_region(&data, 3, 4, 10, 9).unwrap();
+    assert_eq!(region.color, full.color);
+    let types = |i: &justjp2::Image| {
+        i.components
+            .iter()
+            .map(|c| c.channel_type)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(types(&region), types(&full));
 }

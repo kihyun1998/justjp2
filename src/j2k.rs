@@ -36,7 +36,7 @@ use crate::tcd::{
     DEFAULT_PRECINCT_EXP,
 };
 use crate::types::ProgOrder;
-use crate::{Component, Image, DEFAULT_LIMIT};
+use crate::{ChannelType, Component, Image, DEFAULT_LIMIT};
 
 /// J2K codestream header information (parsed from SIZ, COD, COC, QCD, QCC
 /// and RGN).
@@ -58,7 +58,7 @@ pub struct J2kHeader {
     pub poc: Option<PocMarker>,
 }
 
-const MAX_PRECISION: u32 = 30;
+pub(crate) const MAX_PRECISION: u32 = 30;
 
 /// Decode a J2K codestream.
 pub fn j2k_decode(data: &[u8]) -> Result<Image> {
@@ -214,6 +214,7 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
             signed: c.is_signed(),
             dx: u32::from(c.dx),
             dy: u32::from(c.dy),
+            channel_type: ChannelType::Unspecified,
         })
         .collect();
     Ok(Image {
@@ -222,6 +223,7 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
         width: area.width(),
         height: area.height(),
         components,
+        color: None,
     })
 }
 

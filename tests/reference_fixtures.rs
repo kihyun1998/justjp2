@@ -1,7 +1,7 @@
 mod common;
 
 use common::fixture;
-use justjp2::{Component, Image};
+use justjp2::{ChannelType, ColorSpec, Component, Image};
 
 const EXACT: i32 = 0;
 const IRREVERSIBLE_BOUND: i32 = 1;
@@ -75,6 +75,7 @@ fn image_from_pnm(pnm: &Pnm) -> Image {
             signed: false,
             dx: 1,
             dy: 1,
+            channel_type: ChannelType::Unspecified,
         })
         .collect();
     Image {
@@ -83,6 +84,7 @@ fn image_from_pnm(pnm: &Pnm) -> Image {
         width: pnm.width,
         height: pnm.height,
         components,
+        color: None,
     }
 }
 
@@ -509,7 +511,12 @@ fn assert_each_matches_pgx(
     placements: &[Placement],
     tolerances: &[Tolerance],
 ) {
-    let image = justjp2::decode_with_reduce(&fixture(&format!("{name}.j2k")), reduce)
+    let file = ["j2k", "jp2"]
+        .map(|extension| format!("{name}.{extension}"))
+        .into_iter()
+        .find(|file| common::fixtures_dir().join(file).exists())
+        .unwrap_or_else(|| panic!("{name}: no .j2k or .jp2 fixture"));
+    let image = justjp2::decode_with_reduce(&fixture(&file), reduce)
         .unwrap_or_else(|e| panic!("{name} at reduce {reduce}: decode failed: {e:?}"));
     let label = format!("{name} at reduce {reduce}");
     assert_eq!(
@@ -692,4 +699,70 @@ fn region_of_interest_over_a_scaled_down_background() {
         EXACT,
         0.0,
     );
+}
+
+const WHOLE: Placement = (0, 0, 29, 23, 1, 1);
+
+#[test]
+fn a_palette_maps_its_index_component_into_its_columns() {
+    assert_matches_pgx("palette", 0, (0, 0, 29, 23), &[WHOLE; 3], EXACT, 0.0);
+}
+
+#[test]
+fn a_channel_definition_marks_the_opacity_channel() {
+    assert_matches_pgx("cdef_alpha", 0, (0, 0, 29, 23), &[WHOLE; 4], EXACT, 0.0);
+}
+
+#[test]
+fn a_channel_definition_orders_the_colour_channels() {
+    assert_matches_pgx("cdef_order", 0, (0, 0, 29, 23), &[WHOLE; 4], EXACT, 0.0);
+}
+
+#[test]
+fn each_jp2_fixture_returns_its_colour_space_and_channel_types() {
+    use ChannelType::{Color, Opacity};
+    for (name, color, channels) in [
+        ("gray_lossless.jp2", 17, vec![Color]),
+        ("palette.jp2", 16, vec![Color; 3]),
+        ("cdef_alpha.jp2", 16, vec![Color, Color, Color, Opacity]),
+        ("cdef_order.jp2", 16, vec![Color, Color, Color, Opacity]),
+    ] {
+        let image = justjp2::decode(&fixture(name)).unwrap();
+        assert_eq!(image.color, Some(ColorSpec::Enumerated(color)), "{name}");
+        let got: Vec<ChannelType> = image.components.iter().map(|c| c.channel_type).collect();
+        assert_eq!(got, channels, "{name}");
+    }
+}
+
+#[test]
+fn a_codestream_has_no_colour_space_and_unspecified_channels() {
+    let image = justjp2::decode(&fixture("rgb_lossless.j2k")).unwrap();
+    assert_eq!(image.color, None);
+    assert!(image
+        .components
+        .iter()
+        .all(|c| c.channel_type == ChannelType::Unspecified));
+}
+
+#[test]
+fn the_jp2_module_applies_the_palette_at_every_resolution() {
+    let data = fixture("palette.jp2");
+    let full = justjp2::jp2::jp2_decode(&data).unwrap();
+    let reduced = justjp2::jp2::jp2_decode_with_reduce(&data, 1).unwrap();
+    let index_full = justjp2::decode(&fixture("gray_lossless.jp2")).unwrap();
+    let index_reduced = justjp2::decode_with_reduce(&fixture("gray_lossless.jp2"), 1).unwrap();
+    for (image, index) in [(full, index_full), (reduced, index_reduced)] {
+        assert_eq!(image.components.len(), 3);
+        let column = |v: i32| (37 * v + 11) % 256;
+        let expected: Vec<i32> = index.components[0]
+            .data
+            .iter()
+            .map(|&v| column(v))
+            .collect();
+        assert_eq!(image.components[1].data, expected);
+        assert_eq!(
+            (image.components[1].width, image.components[1].height),
+            (index.components[0].width, index.components[0].height)
+        );
+    }
 }

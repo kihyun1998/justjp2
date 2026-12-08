@@ -396,6 +396,51 @@ fn the_default_limit_takes_2_to_the_28_samples_at_the_most_counted_per_sample() 
     );
 }
 
+fn counted_jp2(data: &[u8]) -> u64 {
+    let mut budget = Budget::new(u64::MAX);
+    jp2::jp2_decode_with_budget(data, 0, &mut budget).unwrap();
+    budget.used()
+}
+
+#[test]
+fn the_channels_a_palette_makes_are_counted() {
+    let data = fixture("palette.jp2");
+    let index = counted(jp2::jp2_read(&data).unwrap().codestream(), 0);
+    let samples = 29 * 23;
+    let channels = 3 * (std::mem::size_of::<justjp2::Component>() as u64 + 4 * samples);
+    assert_eq!(counted_jp2(&data), index + channels);
+}
+
+fn sub_box(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
+    let mut b = ((8 + content.len()) as u32).to_be_bytes().to_vec();
+    b.extend_from_slice(kind);
+    b.extend_from_slice(content);
+    b
+}
+
+#[test]
+fn the_channels_a_mapping_makes_are_held_at_the_size_counted() {
+    let channels = (1 << 16) + 1;
+    let mut jp2h = sub_box(b"ihdr", &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 7, 7, 0, 0]);
+    jp2h.extend(sub_box(b"colr", &[1, 0, 0, 0, 0, 0, 17]));
+    jp2h.extend(sub_box(b"pclr", &[0, 1, 1, 7, 0]));
+    jp2h.extend(sub_box(b"cmap", &vec![0; 4 * channels]));
+    let mut data = sub_box(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]);
+    data.extend(sub_box(b"ftyp", b"jp2 \0\0\0\0jp2 "));
+    data.extend(sub_box(b"jp2h", &jp2h));
+    data.extend(sub_box(b"jp2c", &codestream(1, 4, vec![], true)));
+
+    let used = counted_jp2(&data);
+    let mut decoded = None;
+    let (peak, _) = allocated_while(|| decoded = Some(justjp2::decode_with_limit(&data, used)));
+    assert_eq!(decoded.unwrap().unwrap().components.len(), channels);
+    assert!(
+        peak as u64 <= used + UNCOUNTED + data.len() as u64,
+        "peak {peak} more than {UNCOUNTED} and the {} input bytes above the {used} counted",
+        data.len()
+    );
+}
+
 fn counted(codestream: &[u8], reduce: u32) -> u64 {
     let mut budget = Budget::new(u64::MAX);
     j2k::j2k_decode_with_budget(codestream, reduce, &mut budget).unwrap();
@@ -406,7 +451,7 @@ fn counted(codestream: &[u8], reduce: u32) -> u64 {
 fn a_reduced_jp2_decode_counts_its_reduced_buffers_against_the_limit() {
     let _serial = serial();
     let data = fixture("gray_lossless.jp2");
-    let codestream = jp2::jp2_codestream(&data).unwrap();
+    let codestream = jp2::jp2_read(&data).unwrap().codestream();
     let (full, reduced) = (counted(codestream, 0), counted(codestream, 1));
     assert!(reduced < full, "reduced {reduced}, full {full}");
 
@@ -437,12 +482,11 @@ fn every_fixture_decodes_within_the_stated_limit() {
     assert!(names.len() > 30, "{names:?}");
     for name in names {
         let data = fixture(&name);
-        let codestream = if name.ends_with(".jp2") {
-            jp2::jp2_codestream(&data).unwrap()
+        let used = if name.ends_with(".jp2") {
+            counted_jp2(&data)
         } else {
-            &data
+            counted(&data, 0)
         };
-        let used = counted(codestream, 0);
         let image = justjp2::decode(&data).unwrap();
         let samples: u64 = image.components.iter().map(|c| c.data.len() as u64).sum();
         eprintln!(

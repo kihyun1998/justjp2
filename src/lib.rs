@@ -30,6 +30,12 @@ pub use types::CodecFormat;
 /// (ITU-T T.800 B.2): its top-left corner is the codestream's image offset
 /// (`XOsiz`, `YOsiz`), and it is `Xsiz − XOsiz` wide and `Ysiz − YOsiz` high.
 /// At a reduced resolution each edge is divided by `2^reduce`, rounding up.
+///
+/// Decoded from a JP2 file, `components` are its channels (T.800 I.5.3.5):
+/// a palette has been applied, and a channel definition has put each colour
+/// channel at the index of its colour, less one. `color` is the file's first
+/// colour specification it reads; it is `None` for a codestream, or for a
+/// JP2 file with none. No colour conversion is made.
 #[derive(Debug, Clone)]
 pub struct Image {
     pub x0: u32,
@@ -37,6 +43,31 @@ pub struct Image {
     pub width: u32,
     pub height: u32,
     pub components: Vec<Component>,
+    pub color: Option<ColorSpec>,
+}
+
+/// A JP2 colour specification (ITU-T T.800 I.5.3.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ColorSpec {
+    /// Method 1: an enumerated colour space, its `EnumCS` value: 16 sRGB, 17
+    /// greyscale and 18 sYCC in T.800 (Table I.10), others defined elsewhere.
+    Enumerated(u32),
+    /// Method 2: a restricted ICC profile, its bytes.
+    Icc(Vec<u8>),
+}
+
+/// What a channel's samples mean (ITU-T T.800 Table I.16).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ChannelType {
+    /// Colour image data.
+    Color,
+    /// Opacity.
+    Opacity,
+    /// Opacity multiplied into the colour channels.
+    PremultipliedOpacity,
+    /// Not specified: every component of a codestream, and a channel a JP2
+    /// channel definition gives type 65535.
+    Unspecified,
 }
 
 /// A single image component, on its own sample grid.
@@ -48,7 +79,9 @@ pub struct Image {
 /// the samples it has, row-major in `data`. A sub-sampled component is not
 /// upsampled. At a reduced resolution `x0`, `y0` and the far edges are
 /// divided by `2^reduce`, rounding up. `precision` and `signed` are as the
-/// codestream declares them for this component.
+/// codestream declares them for this component, or as the palette declares
+/// them for the column that made it. `channel_type` is what its samples mean: in
+/// a JP2 file as its channel definition says, or a colour where it has none.
 #[derive(Debug, Clone)]
 pub struct Component {
     pub data: Vec<i32>,
@@ -60,6 +93,7 @@ pub struct Component {
     pub signed: bool,
     pub dx: u32,
     pub dy: u32,
+    pub channel_type: ChannelType,
 }
 
 /// Encoding parameters.
@@ -135,7 +169,8 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// records and the two tag trees of each of its sub-bands; each tile's list
 /// of packets in progression order; and the block decoder's workspace, kept
 /// for the whole decode and reallocated only when a code-block does not fit
-/// it. Each is counted when it is allocated and not given back when it is
+/// it; and, for a JP2 file, each channel its palette and component mapping
+/// make. Each is counted when it is allocated and not given back when it is
 /// freed, so the counted part of what a decode holds at once never exceeds
 /// the count.
 ///
@@ -153,11 +188,11 @@ pub fn decode_with_limit(data: &[u8], limit: u64) -> Result<Image> {
 /// code-blocks are counted, the discarded resolutions included, since they
 /// are built too.
 pub fn decode_with_reduce_and_limit(data: &[u8], reduce: u32, limit: u64) -> Result<Image> {
-    let codestream = match detect_format(data)? {
-        CodecFormat::Jp2 => jp2::jp2_codestream(data)?,
-        CodecFormat::J2k => data,
-    };
-    j2k::j2k_decode_with_budget(codestream, reduce, &mut budget::Budget::new(limit))
+    let mut budget = budget::Budget::new(limit);
+    match detect_format(data)? {
+        CodecFormat::Jp2 => jp2::jp2_decode_with_budget(data, reduce, &mut budget),
+        CodecFormat::J2k => j2k::j2k_decode_with_budget(data, reduce, &mut budget),
+    }
 }
 
 /// Decode only a specific rectangular region of the image.
@@ -219,6 +254,7 @@ pub fn decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<
                 signed: comp.signed,
                 dx: comp.dx,
                 dy: comp.dy,
+                channel_type: comp.channel_type,
             }
         })
         .collect();
@@ -229,6 +265,7 @@ pub fn decode_region(data: &[u8], x0: u32, y0: u32, x1: u32, y1: u32) -> Result<
         width: x1 - x0,
         height: y1 - y0,
         components,
+        color: full.color,
     })
 }
 

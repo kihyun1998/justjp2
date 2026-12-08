@@ -25,12 +25,15 @@ codestream is:
 - of at most 30-bit samples, with no code-block needing more than 30
   bit-planes (samples near 30 bits can need more, and are refused),
 
-as raw J2K or wrapped in JP2. Any other codestream, and a JP2 file with a
-palette, component mapping or channel definition, is refused with
+as raw J2K or wrapped in JP2. Any other codestream is refused with
 `Jp2Error::UnsupportedFeature`, never decoded into a wrong image; a
-codestream that breaks T.800 returns `Jp2Error::InvalidData`. The JP2
-colour specification is neither applied nor reported: samples come back as
-the codestream holds them, so an sYCC file returns Y, Cb and Cr.
+codestream that breaks T.800 returns `Jp2Error::InvalidData`. A JP2 file's
+palette and component mapping are applied, and its channel definition
+orders the colour channels and marks each channel's type
+(`Component::channel_type`), as T.800 I.5.3.4 to I.5.3.6 say. The JP2 colour
+specification is returned (`Image::color`: the enumerated colour space or
+the ICC profile) but not applied: samples come back as the channels hold
+them, so an sYCC file returns Y, Cb and Cr.
 Each component may be coded differently (COC), and a region of interest
 coded with the Maxshift method (RGN) is scaled back as T.800 Annex H says.
 Packet headers may sit in the tile data or be packed in the main header

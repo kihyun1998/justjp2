@@ -41,25 +41,6 @@ impl ProgOrder {
     }
 }
 
-/// A colour space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
-#[repr(u8)]
-pub enum ColorSpace {
-    #[default]
-    Unknown = 0,
-    Unspecified = 1,
-    /// sRGB
-    Srgb = 2,
-    /// Grayscale
-    Gray = 3,
-    /// YCbCr (YUV)
-    Ycc = 4,
-    /// CMYK
-    Cmyk = 5,
-    /// e-YCC
-    Eycc = 6,
-}
-
 /// A codestream or a JP2 file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]

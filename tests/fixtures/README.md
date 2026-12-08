@@ -1,6 +1,6 @@
 # Reference fixtures
 
-`tests/reference_fixtures.rs` decodes each `.j2k` file here with `justjp2::decode`, and some also with `justjp2::decode_with_reduce`, and compares every sample with the file OpenJPEG's decoder wrote for it. `tests/phase11_compat.rs` reads the same `.j2k` files' main headers.
+`tests/reference_fixtures.rs` decodes each `.j2k` and `.jp2` file here with `justjp2::decode`, and some also with `justjp2::decode_with_reduce`, and compares every sample with the file OpenJPEG's decoder wrote for it. `tests/phase11_compat.rs` reads the same `.j2k` files' main headers.
 
 | Fixture | Source | Reference output | What it is | Compared |
 |---|---|---|---|---|
@@ -32,6 +32,9 @@
 | `ppt.j2k` | `src_rgb_29x23.ppm` | `sop_eph.ppm` | `sop_eph`'s tile in 3 tile-parts, one per layer, its packet headers in two PPT segments per tile-part header, written out of Zppt order, the first header also holding the first two headers of the second tile-part; SOP before each body and EPH after each header | exactly |
 | `ppt_tiles.j2k` | `src_gray_61x45.pgm` | `tile_override.pgm` | `tile_override`'s tiles 1 and 2 each in 2 tile-parts, their packet headers in PPT segments as in `ppt`; tiles 0 and 3 as they were, their headers in their data | within 1 |
 | `ppt_poc.j2k` | `src_rgb_29x23.ppm` | `ppt_poc.ppm` | as `poc_incomplete`, written with SOP and EPH, then its tile in 2 tile-parts, its packet headers in PPT segments as in `ppt`, and SOP and EPH dropped; the headers end after the first volume's packets. The reference is `opj_decompress`'s, not the source | exactly |
+| `palette.jp2` | `gray_lossless.j2k` | `palette_0.pgx` … `palette_2.pgx` | `gray_lossless.j2k` in a JP2 file whose header maps its one component through a palette of 256 entries and three columns of 8, 8 and 10 bits, sRGB | exactly |
+| `cdef_alpha.jp2` | RGBA BMP from `gen_jp2_boxes.py rgba`: `src_rgb_29x23.ppm`'s samples and an alpha ramp | `cdef_alpha_0.pgx` … `cdef_alpha_3.pgx` | 4 components, 8-bit, 5/3 reversible with RCT on the first three, 3 resolutions, sRGB, a channel definition marking component 3 as opacity | exactly |
+| `cdef_order.jp2` | as `cdef_alpha` | `cdef_order_0.pgx` … `cdef_order_3.pgx` | as `cdef_alpha` with no colour transform, its channel definition rewritten to opacity, blue, green, red, so the colours come back in reverse order | exactly |
 
 Reduced-resolution references, written by `opj_decompress -r`:
 
@@ -193,6 +196,18 @@ python -B gen_roi_maxshift.py source src_roi_29x23.pgx
 opj_compress -i src_roi_29x23.pgx -o roi_scaled.j2k -n 1 -b 4,4
 python -B gen_roi_maxshift.py splice roi_scaled.j2k roi_maxshift.j2k roi_maxshift_0.pgx
 rm src_roi_29x23.pgx roi_scaled.j2k
+```
+
+The JP2 fixtures with palette and channel definition boxes. OpenJPEG's encoder writes no palette, so `gen_jp2_boxes.py` (Python 3.12.0, no dependencies) wraps `gray_lossless.j2k` in a JP2 file of its own; it writes the channel definition `opj_compress` makes for an RGBA BMP (`bin/jp2/convertbmp.c` marks a fourth component as alpha, and `jp2.c — opj_jp2_setup_encoder` writes the box), and rewrites it for `cdef_order.jp2`. `opj_decompress` writes each channel to its own PGX file. Each reference equals the values computed from the sources: the BMP's red, green, blue and alpha samples for `cdef_alpha`, the same in the order alpha, blue, green, red for `cdef_order`, and the palette's columns applied to `gray_lossless.pgm` for `palette` (checked in Python, 2026-12-08).
+
+```sh
+python -B gen_jp2_boxes.py rgba rgba.bmp
+python -B gen_jp2_boxes.py palette gray_lossless.j2k palette.jp2
+opj_compress -i rgba.bmp -o cdef_alpha.jp2 -n 3
+opj_compress -i rgba.bmp -o rgba_nomct.jp2 -n 3 -mct 0
+python -B gen_jp2_boxes.py reorder rgba_nomct.jp2 cdef_order.jp2
+for f in palette cdef_alpha cdef_order; do opj_decompress -i $f.jp2 -o $f.pgx; done
+rm rgba.bmp rgba_nomct.jp2
 ```
 
 A fixture added for a new case gets its row in the table and its command here.
