@@ -1,18 +1,18 @@
-//! JPEG 2000 기본 타입 및 상수 정의
+//! Constants and small types shared across the codec.
 
-/// 최대 해상도 레벨 수
+/// The most resolution levels a tile-component has.
 pub const J2K_MAXRLVLS: u32 = 33;
 
-/// 최대 서브밴드 수: 3 * MAXRLVLS - 2
+/// The most sub-bands a tile-component has.
 pub const J2K_MAXBANDS: u32 = 3 * J2K_MAXRLVLS - 2;
 
-/// 최대 코드블록 크기
+/// The largest code-block edge, in samples.
 pub const J2K_MAX_CBLK_SIZE: u32 = 64;
 
-/// MQC 컨텍스트 수
+/// The number of MQ coder contexts the block coder uses.
 pub const MQC_NUMCTXS: usize = 19;
 
-/// 진행 순서 (Progression Order)
+/// A progression order.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum ProgOrder {
@@ -41,7 +41,7 @@ impl ProgOrder {
     }
 }
 
-/// 색공간
+/// A colour space.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 #[repr(u8)]
 pub enum ColorSpace {
@@ -60,17 +60,17 @@ pub enum ColorSpace {
     Eycc = 6,
 }
 
-/// 코덱 포맷
+/// A codestream or a JP2 file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum CodecFormat {
     /// Raw J2K codestream
     J2k = 0,
-    /// JP2 파일 포맷
+    /// A JP2 file.
     Jp2 = 1,
 }
 
-/// 양자화 스타일
+/// A quantization style.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[repr(u8)]
 pub enum QuantStyle {

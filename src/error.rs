@@ -1,23 +1,23 @@
-/// 라이브러리 전역 에러 타입
+//! The crate's error type.
 use std::fmt;
 
-/// justjp2 에러 타입
+/// Every error justjp2 returns.
 #[derive(Debug)]
 #[non_exhaustive]
 pub enum Jp2Error {
-    /// I/O 에러
+    /// An I/O error.
     Io(std::io::Error),
-    /// 유효하지 않은 마커
+    /// A marker that is not valid where it was found.
     InvalidMarker(u16),
-    /// 유효하지 않은 데이터
+    /// Input that breaks ITU-T T.800, or a caller's argument the input cannot satisfy.
     InvalidData(String),
-    /// 지원하지 않는 기능
+    /// A valid feature this crate does not decode, or encoding.
     UnsupportedFeature(String),
-    /// 버퍼 크기 부족
+    /// A buffer smaller than what was asked of it.
     BufferTooSmall { need: usize, have: usize },
-    /// 범위 초과
+    /// A read or write past the end of its data.
     OutOfBounds { offset: usize, len: usize },
-    /// 잘못된 상태
+    /// A call made in a state that does not allow it.
     InvalidState(String),
     /// The decode would allocate more than its limit, and stopped before the
     /// allocation that would pass it. `limit` is the limit in bytes; `needed`
@@ -65,5 +65,5 @@ impl From<std::io::Error> for Jp2Error {
     }
 }
 
-/// 라이브러리 Result 타입
+/// `Result` with [`Jp2Error`].
 pub type Result<T> = std::result::Result<T, Jp2Error>;

@@ -8,9 +8,9 @@ The MQ binary arithmetic coder: the 47-state probability table, the encoder, and
 
 ## Design model
 Read from the source and its tests; not compared with T.800 or OpenJPEG in this repo.
-- `MQC_STATES` has 47 entries of (Qe, next-MPS, next-LPS, switch). The source attributes it to "ITU-T T.800 Table D.2"; the attribution was not checked against the standard.
+- `MQC_STATES` has 47 entries of (Qe, next-MPS, next-LPS, switch). A source comment, removed in #10, attributed it to "ITU-T T.800 Table D.2"; the attribution was not checked against the standard.
 - Encoder and decoder each hold one state index and MPS per context, `MQC_NUMCTXS` (19) of them.
-- The encoder starts its buffer with one dummy byte; the source comment gives the reason as OpenJPEG's `bp = start - 1` pattern. Byte stuffing after `0xFF` is done in `byteout` and undone in `bytein`.
+- The encoder starts its buffer with one dummy byte; a source comment, removed in #10, gave the reason as OpenJPEG's `bp = start - 1` pattern. Byte stuffing after `0xFF` is done in `byteout` and undone in `bytein`.
 - A new codeword segment keeps the contexts: `MqcDecoder::restart` and `restart_raw` start reading another segment, arithmetic-coded or raw, and `MqcEncoder::restart_segment` starts an empty buffer; the block coder calls them at each termination (see [block-coding](block-coding.md)). The decoder's `raw_decode` reads the raw passes of BYPASS, dropping the bit after a 0xFF.
 - The encoder also has `bypass_init` / `bypass_enc` / `bypass_flush`, `erterm`, `restart_init` and `segmark`; block coding calls none of them (grep, 2026-12-02): they are exercised by `tests/phase2_mqc.rs` only.
 - Input bound: `MqcDecoder::new` copies the segment it is given and appends two `0xFF` bytes; `bytein` stops advancing at that pair, so decoding past the end yields fill bits and never fails or indexes out of range.
