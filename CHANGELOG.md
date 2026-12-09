@@ -127,6 +127,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `t1::T1::decode_cblk` and `decode_cblk_doubled` take the bit-plane count
   with the ROI shift included (Mb + s − P) and use `roishift` only to scale
   the region back; a count above 30 is refused.
+- **Breaking:** `t2::read_packet` and `t2::read_packed_packet` take a
+  `&mut budget::Budget` after the packet syntax, and charge to it the
+  storage of the codeword segment lengths they add to each code-block.
+  `t2::CodeBlock` has a private field, so it is made with `Default` instead
+  of a struct literal.
+- Each code-block's codeword segment lengths count against the limit. A
+  packet header gives one per segment, one per pass under termination on
+  each pass, and an empty segment takes only its length field: a header of
+  empty segments held about 38 bytes and allocated about 254 per input byte
+  outside the limit, and a TERMALL stream with 8×8 code-blocks held up to
+  29 057 bytes more than it counted. The count of a decode grows by at
+  least one `usize` slot, 8 bytes on a 64-bit target, for each code-block
+  with data.
 
 ## [0.2.0] - 2026-12-07
 

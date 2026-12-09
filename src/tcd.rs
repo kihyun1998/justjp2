@@ -591,11 +591,12 @@ fn read_packets(
                     packet.layer,
                     bands,
                     syntax,
+                    budget,
                 )?;
                 header_pos += header_len;
                 pos += body_len;
             }
-            None => pos += t2::read_packet(&body[pos..], packet.layer, bands, syntax)?,
+            None => pos += t2::read_packet(&body[pos..], packet.layer, bands, syntax, budget)?,
         }
     }
     Ok(())

@@ -19,6 +19,7 @@
 | `tile_parts.j2k` | `src_gray_61x45.pgm` | `tile_parts.pgm` | as `multi_tile`, each tile in 3 tile-parts, one per resolution | exactly |
 | `tile_odd.j2k` | `src_gray_61x45.pgm` | `tile_odd.pgm` | 1 component, 23×19 tiles (3×3, origins 23, 46, 19 and 38), 3 resolutions | exactly |
 | `style_1.j2k` … `style_63.j2k` | `src_gray_61x45.pgm` | `style_1.pgm` … `style_63.pgm` | 1 component, single tile, 3 resolutions, 16×16 code-blocks, 3 layers, the code-block style flag of the name: 1 bypass, 2 reset, 4 termination on each pass, 8 vertically causal contexts, 16 predictable termination, 32 segmentation symbols, 63 all six | exactly |
+| `termall.j2k` | `src_gray_61x45.pgm` | `style_4.pgm` | 1 component, single tile, 3 resolutions, 8×8 code-blocks, one layer, bypass and termination on each pass, so that one packet header gives 630 codeword segments; `opj_decompress` writes for it the file it writes for `style_4.j2k`, so that file is its reference | exactly |
 | `tile_lossy.j2k` | `src_gray_61x45.pgm` | `tile_lossy.pgm` | 1 component, 32×32 tiles, 9/7 irreversible, 3 resolutions, 2 layers (rates 8:1 and 4:1), CPRL, precincts 16×16 halved below, bypass and termination on each pass | within 1 |
 | `tile_odd_lossy.j2k` | `src_gray_61x45.pgm` | `tile_odd_lossy.pgm` | as `tile_odd`, 9/7 irreversible, rate 4:1 | within 1 |
 | `tile_override.j2k` | `src_gray_61x45.pgm` | `tile_override.pgm` | 32×32 tiles; tiles 0 and 3 as `multi_tile`, tiles 1 and 2 from a 9/7 stream (2 resolutions, rate 3:1, RPCL, 16×16 code-blocks, precincts, SOP and EPH) whose COD and QCD sit in their tile-part headers | within 1 |
@@ -135,6 +136,7 @@ opj_compress -i src_gray_61x45.pgm -o tile_odd.j2k   -n 3 -t 23,19
 for m in 1 2 4 8 16 32 63; do
   opj_compress -i src_gray_61x45.pgm -o style_$m.j2k -n 3 -b 16,16 -r 20,10,1 -M $m
 done
+opj_compress -i src_gray_61x45.pgm -o termall.j2k -n 3 -b 8,8 -M 5
 opj_compress -i src_gray_61x45.pgm -o tile_lossy.j2k -n 3 -t 32,32 -I -r 8,4 -p CPRL -c [16,16] -M 5
 opj_compress -i src_gray_61x45.pgm -o tile_odd_lossy.j2k -n 3 -t 23,19 -I -r 4
 opj_compress -i src_gray_61x45.pgm -o override_a.j2k -n 3 -t 32,32

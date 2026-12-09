@@ -6,7 +6,11 @@ use justjp2::t2::{read_num_passes, read_packet, PacketSyntax, PrecinctBand};
 use justjp2::Jp2Error;
 
 fn band(width: u32, height: u32) -> PrecinctBand {
-    PrecinctBand::new(width, height, &mut Budget::new(u64::MAX)).unwrap()
+    PrecinctBand::new(width, height, &mut unlimited()).unwrap()
+}
+
+fn unlimited() -> Budget {
+    Budget::new(u64::MAX)
 }
 
 fn pack(bits: &str) -> Vec<u8> {
@@ -60,7 +64,14 @@ fn num_passes_follow_table_b4() {
 fn empty_packet_is_one_byte() {
     let mut bands = vec![band(1, 1)];
     assert_eq!(
-        read_packet(&[0x00, 0xAA], 0, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &[0x00, 0xAA],
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         1
     );
     assert!(!bands[0].blocks[0].included);
@@ -78,7 +89,14 @@ fn lblock_follows_the_t800_example() {
 
     let packet = with_body("1 1 001 0 0 110", &bodies[0]);
     assert_eq!(
-        read_packet(&packet, 0, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         2 + 6
     );
     let block = &bands[0].blocks[0];
@@ -89,19 +107,40 @@ fn lblock_follows_the_t800_example() {
 
     let packet = with_body("1 1 1111 00011 0 011111", &bodies[1]);
     assert_eq!(
-        read_packet(&packet, 1, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            1,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         3 + 31
     );
 
     let packet = with_body("1 1 10 11 0 101100", &bodies[2]);
     assert_eq!(
-        read_packet(&packet, 2, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            2,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         2 + 44
     );
 
     let packet = with_body("1 1 1110 1 0 10000110", &bodies[3]);
     assert_eq!(
-        read_packet(&packet, 3, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            3,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         2 + 134
     );
 
@@ -117,13 +156,27 @@ fn tag_trees_carry_over_between_blocks_and_layers() {
 
     let packet = with_body("1  111 111 0 0 001  0  11 11 0 0 001", &[0x11, 0x44]);
     assert_eq!(
-        read_packet(&packet, 0, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         3 + 2
     );
 
     let packet = with_body("1  0  1 01 0 0 010  0", &[0x22, 0x33]);
     assert_eq!(
-        read_packet(&packet, 1, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            1,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         2 + 2
     );
 
@@ -149,7 +202,14 @@ fn bodies_follow_header_order_across_bands() {
     let mut bands = vec![band(1, 1), band(1, 1)];
     let packet = with_body("1  1 1 0 0 001  1 1 0 0 010", &[0xA1, 0xB1, 0xB2]);
     assert_eq!(
-        read_packet(&packet, 0, &mut bands, PacketSyntax::default()).unwrap(),
+        read_packet(
+            &packet,
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        )
+        .unwrap(),
         2 + 3
     );
     assert_eq!(bands[0].blocks[0].data, [0xA1]);
@@ -161,7 +221,13 @@ fn body_past_the_data_is_an_error() {
     let mut bands = vec![band(1, 1)];
     let packet = with_body("1 1 1 0 0 110", &[0; 5]);
     assert!(matches!(
-        read_packet(&packet, 0, &mut bands, PacketSyntax::default()),
+        read_packet(
+            &packet,
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        ),
         Err(Jp2Error::InvalidData(_))
     ));
 }
@@ -171,7 +237,13 @@ fn header_past_the_data_is_an_error() {
     let mut bands = vec![band(1, 1)];
     let packet = pack("1 1 000000");
     assert!(matches!(
-        read_packet(&packet, 0, &mut bands, PacketSyntax::default()),
+        read_packet(
+            &packet,
+            0,
+            &mut bands,
+            PacketSyntax::default(),
+            &mut unlimited()
+        ),
         Err(Jp2Error::OutOfBounds { .. })
     ));
 }
@@ -194,7 +266,7 @@ fn bypass_lengths_follow_the_example_of_b_10_7_2() {
     let header_len = packet.len() - body.len();
 
     assert_eq!(
-        read_packet(&packet, 1, &mut bands, syntax).unwrap(),
+        read_packet(&packet, 1, &mut bands, syntax, &mut unlimited()).unwrap(),
         packet.len()
     );
     let block = &bands[0].blocks[0];
@@ -217,7 +289,7 @@ fn sop_before_and_eph_after_a_header_are_skipped() {
     packet.extend([1, 2, 3, 4, 5, 6]);
     let mut bands = vec![band(1, 1)];
     assert_eq!(
-        read_packet(&packet, 0, &mut bands, syntax).unwrap(),
+        read_packet(&packet, 0, &mut bands, syntax, &mut unlimited()).unwrap(),
         packet.len()
     );
     assert_eq!(bands[0].blocks[0].data, [1, 2, 3, 4, 5, 6]);
@@ -225,7 +297,7 @@ fn sop_before_and_eph_after_a_header_are_skipped() {
     let without_sop = &packet[6..];
     let mut bands = vec![band(1, 1)];
     assert_eq!(
-        read_packet(without_sop, 0, &mut bands, syntax).unwrap(),
+        read_packet(without_sop, 0, &mut bands, syntax, &mut unlimited()).unwrap(),
         without_sop.len()
     );
 }
@@ -238,7 +310,7 @@ fn a_missing_eph_is_invalid() {
     };
     let packet = with_body("1 1 1 0 0 110", &[1, 2, 3, 4, 5, 6, 7, 8]);
     let mut bands = vec![band(1, 1)];
-    match read_packet(&packet, 0, &mut bands, syntax) {
+    match read_packet(&packet, 0, &mut bands, syntax, &mut unlimited()) {
         Err(Jp2Error::InvalidData(message)) => assert!(message.contains("EPH"), "{message}"),
         other => panic!("expected InvalidData, got {other:?}"),
     }
@@ -254,6 +326,7 @@ fn zero_bit_planes_reach_the_largest_mb_plus_the_largest_roi_shift() {
             0,
             &mut bands,
             PacketSyntax::default(),
+            &mut unlimited(),
         )
         .unwrap();
         assert_eq!(bands[0].blocks[0].zero_bitplanes, zero_bitplanes as u32);
@@ -265,6 +338,7 @@ fn zero_bit_planes_reach_the_largest_mb_plus_the_largest_roi_shift() {
         0,
         &mut bands,
         PacketSyntax::default(),
+        &mut unlimited(),
     ) {
         Err(Jp2Error::InvalidData(msg)) if msg.contains("more than 292 zero bit-planes") => {}
         other => panic!("expected InvalidData, got {other:?}"),

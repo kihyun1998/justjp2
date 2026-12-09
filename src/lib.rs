@@ -166,7 +166,8 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// transform's working buffers, its coding parameters with its precinct
 /// sizes, its quantization step sizes and its records of resolutions and
 /// sub-bands; each precinct's records, and the code-block
-/// records and the two tag trees of each of its sub-bands; each tile's list
+/// records and the two tag trees of each of its sub-bands; each code-block's
+/// codeword segment lengths, which the packet headers give; each tile's list
 /// of packets in progression order; and the block decoder's workspace, kept
 /// for the whole decode and reallocated only when a code-block does not fit
 /// it; and, for a JP2 file, each channel its palette and component mapping
@@ -175,9 +176,8 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// the count.
 ///
 /// Not counted: `data` itself; what the decoder copies or reads from it,
-/// which grows with its length (each tile's packet data, the contributions
-/// one packet header lists, each code-block's coded bytes and the lengths of
-/// its codeword segments, the marker segments).
+/// which grows with its length (each tile's packet data, each code-block's
+/// coded bytes, the marker segments).
 pub fn decode_with_limit(data: &[u8], limit: u64) -> Result<Image> {
     decode_with_reduce_and_limit(data, 0, limit)
 }

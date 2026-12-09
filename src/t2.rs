@@ -42,6 +42,7 @@ pub struct CodeBlock {
     /// The byte length of each codeword segment in `data`, in order; a
     /// segment left open by one packet goes on in the next.
     pub segments: Vec<usize>,
+    body_len: usize,
 }
 
 impl Default for CodeBlock {
@@ -53,6 +54,7 @@ impl Default for CodeBlock {
             num_passes: 0,
             data: Vec::new(),
             segments: Vec::new(),
+            body_len: 0,
         }
     }
 }
@@ -116,46 +118,53 @@ impl Default for PacketSyntax {
 /// carries to `bands`: the precinct's sub-bands in packet order (LL alone at
 /// resolution 0; HL, LH, HH above it).
 ///
+/// The segment lengths it adds are charged to `budget` as their storage
+/// grows; the bytes it adds are not, since each is a byte of `data`.
+///
 /// Returns the number of bytes the packet takes.
 ///
 /// # Errors
 /// `OutOfBounds` when the header runs past `data`; `InvalidData` when a body
 /// does, when a required EPH marker is missing, or when a header field is
-/// outside what T.800 allows.
+/// outside what T.800 allows; `LimitExceeded` when `budget` cannot take the
+/// segment lengths.
 pub fn read_packet(
     data: &[u8],
     layer: u32,
     bands: &mut [PrecinctBand],
     syntax: PacketSyntax,
+    budget: &mut Budget,
 ) -> Result<usize> {
     let start = skip_sop(data, syntax)?;
-    let (header_len, pieces) = read_header(&data[start..], layer, bands, syntax)?;
-    read_bodies(data, start + header_len, &pieces, bands)
+    let header_len = read_header(&data[start..], layer, bands, syntax, budget)?;
+    read_bodies(data, start + header_len, bands)
 }
 
 /// Read one packet of layer `layer` whose header was moved out of the tile
 /// data into PPM or PPT marker segments (T.800 A.7.4, A.7.5): the header from
 /// the start of `headers`, with its EPH marker where COD requires one, and
 /// the body from the start of `body`, after an SOP marker segment where COD
-/// allows one (A.8.1). What it carries is added to `bands` as
-/// [`read_packet`] adds it.
+/// allows one (A.8.1). What it carries is added to `bands`, and charged to
+/// `budget`, as [`read_packet`] adds and charges it.
 ///
 /// Returns the number of bytes the packet takes in `headers` and in `body`.
 ///
 /// # Errors
 /// `OutOfBounds` when the header runs past `headers`; `InvalidData` when a
 /// body runs past `body`, when a required EPH marker is missing, or when a
-/// header field is outside what T.800 allows.
+/// header field is outside what T.800 allows; `LimitExceeded` when `budget`
+/// cannot take the segment lengths.
 pub fn read_packed_packet(
     headers: &[u8],
     body: &[u8],
     layer: u32,
     bands: &mut [PrecinctBand],
     syntax: PacketSyntax,
+    budget: &mut Budget,
 ) -> Result<(usize, usize)> {
-    let (header_len, pieces) = read_header(headers, layer, bands, syntax)?;
+    let header_len = read_header(headers, layer, bands, syntax, budget)?;
     let start = skip_sop(body, syntax)?;
-    let end = read_bodies(body, start, &pieces, bands)?;
+    let end = read_bodies(body, start, bands)?;
     Ok((header_len, end))
 }
 
@@ -171,21 +180,14 @@ fn skip_sop(data: &[u8], syntax: PacketSyntax) -> Result<usize> {
     Ok(6)
 }
 
-struct Piece {
-    band: usize,
-    block: usize,
-    length: u32,
-    open: bool,
-}
-
 fn read_header(
     data: &[u8],
     layer: u32,
     bands: &mut [PrecinctBand],
     syntax: PacketSyntax,
-) -> Result<(usize, Vec<Piece>)> {
+    budget: &mut Budget,
+) -> Result<usize> {
     let mut bio = BioReader::new(data);
-    let mut pieces = Vec::new();
 
     if bio.read(1)? == 1 {
         let threshold = i32::try_from(layer)
@@ -193,7 +195,7 @@ fn read_header(
             .and_then(|l| l.checked_add(1))
             .ok_or_else(|| Jp2Error::InvalidData(format!("layer {layer} out of range")))?;
 
-        for (band_index, band) in bands.iter_mut().enumerate() {
+        for band in bands.iter_mut() {
             for y in 0..band.height {
                 for x in 0..band.width {
                     let index = (y * band.width + x) as usize;
@@ -221,12 +223,15 @@ fn read_header(
 
                     let first = block.num_passes;
                     let end = first.saturating_add(passes);
-                    let mut open = first > 0 && !syntax.cblk_style.terminates_after(first - 1);
+                    let style = syntax.cblk_style;
+                    let ends_piece = |pass: u32| pass + 1 == end || style.terminates_after(pass);
+                    let mut open = first > 0
+                        && !style.terminates_after(first - 1)
+                        && !block.segments.is_empty();
+                    let pieces = (first..end).filter(|&pass| ends_piece(pass)).count();
+                    grow_segments(&mut block.segments, pieces - usize::from(open), budget)?;
                     let mut segment_start = first;
-                    for pass in first..end {
-                        if pass + 1 < end && !syntax.cblk_style.terminates_after(pass) {
-                            continue;
-                        }
+                    for pass in (first..end).filter(|&pass| ends_piece(pass)) {
                         let count = pass + 1 - segment_start;
                         let bits = block.lblock.saturating_add(31 - count.leading_zeros());
                         if bits > 32 {
@@ -234,12 +239,12 @@ fn read_header(
                                 "code-block length field of {bits} bits"
                             )));
                         }
-                        pieces.push(Piece {
-                            band: band_index,
-                            block: index,
-                            length: bio.read(bits)?,
-                            open,
-                        });
+                        let length = bio.read(bits)? as usize;
+                        match block.segments.last_mut() {
+                            Some(last) if open => *last = last.saturating_add(length),
+                            _ => block.segments.push(length),
+                        }
+                        block.body_len = block.body_len.saturating_add(length);
                         open = false;
                         segment_start = pass + 1;
                     }
@@ -259,31 +264,35 @@ fn read_header(
         }
         pos += 2;
     }
-    Ok((pos, pieces))
+    Ok(pos)
 }
 
-fn read_bodies(
-    data: &[u8],
-    mut pos: usize,
-    pieces: &[Piece],
-    bands: &mut [PrecinctBand],
-) -> Result<usize> {
-    for piece in pieces {
-        let length = piece.length;
+fn grow_segments(segments: &mut Vec<usize>, more: usize, budget: &mut Budget) -> Result<()> {
+    let needed = segments.len().saturating_add(more);
+    if needed <= segments.capacity() {
+        return Ok(());
+    }
+    let capacity = needed.max(segments.capacity().saturating_mul(2));
+    budget.charge::<usize>(capacity as u64)?;
+    segments.reserve_exact(capacity - segments.len());
+    Ok(())
+}
+
+fn read_bodies(data: &[u8], mut pos: usize, bands: &mut [PrecinctBand]) -> Result<usize> {
+    for block in bands.iter_mut().flat_map(|band| &mut band.blocks) {
+        let length = std::mem::take(&mut block.body_len);
+        if length == 0 {
+            continue;
+        }
         let end = pos
-            .checked_add(length as usize)
+            .checked_add(length)
             .filter(|&end| end <= data.len())
             .ok_or_else(|| {
                 Jp2Error::InvalidData(format!(
                     "code-block contribution of {length} bytes runs past the tile data"
                 ))
             })?;
-        let block = &mut bands[piece.band].blocks[piece.block];
         block.data.extend_from_slice(&data[pos..end]);
-        match block.segments.last_mut() {
-            Some(last) if piece.open => *last += length as usize,
-            _ => block.segments.push(length as usize),
-        }
         pos = end;
     }
     Ok(pos)

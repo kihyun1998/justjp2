@@ -322,6 +322,11 @@ fn code_block_style_every_style_flag() {
 }
 
 #[test]
+fn bypass_and_termination_on_each_pass_in_8_by_8_code_blocks() {
+    assert_decodes_exactly("termall.j2k", "style_4.pgm");
+}
+
+#[test]
 fn a_tile_part_poc_orders_its_tile() {
     assert_decodes_exactly("poc_tiles.j2k", "poc_tiles.ppm");
 }

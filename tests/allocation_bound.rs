@@ -5,9 +5,12 @@ use std::cell::Cell;
 use std::sync::{Mutex, MutexGuard};
 
 use common::{fixture, fixtures_dir};
+use justjp2::bio::BioWriter;
 use justjp2::budget::Budget;
 use justjp2::marker::*;
 use justjp2::stream::VecWriter;
+use justjp2::t1::CblkStyle;
+use justjp2::t2::{read_packet, PacketSyntax, PrecinctBand};
 use justjp2::{j2k, jp2, Jp2Error, DEFAULT_LIMIT};
 
 struct Counting;
@@ -763,4 +766,71 @@ fn a_poc_allocates_its_changes_and_volumes_at_the_size_counted() {
     );
     let read_then_joined = (first + second + first + second) as u64 * change;
     assert!(uncounted <= read_then_joined + 256, "{uncounted} bytes");
+}
+
+fn zero_length_segments(layers: u32) -> Vec<Vec<u8>> {
+    (0..layers)
+        .map(|layer| {
+            let mut w = BioWriter::new();
+            w.write(1, 1);
+            w.write(1, 1);
+            if layer == 0 {
+                w.write(1, 1);
+            }
+            w.write(0b1111_1111_1111_1111, 16);
+            w.write(0, 1);
+            for _ in 0..164 {
+                w.write(0, 3);
+            }
+            w.flush().unwrap();
+            w.into_vec()
+        })
+        .collect()
+}
+
+#[test]
+fn segment_lengths_are_counted_when_their_segments_are_empty() {
+    let packets = zero_length_segments(64);
+    let input: usize = packets.iter().map(Vec::len).sum();
+    let syntax = PacketSyntax {
+        cblk_style: CblkStyle::TERMALL,
+        ..PacketSyntax::default()
+    };
+    let band = || PrecinctBand::new(1, 1, &mut Budget::new(u64::MAX)).unwrap();
+    let read = |bands: &mut [PrecinctBand], budget: &mut Budget| -> justjp2::Result<()> {
+        for (layer, packet) in (0..).zip(&packets) {
+            assert_eq!(
+                read_packet(packet, layer, bands, syntax, budget)?,
+                packet.len()
+            );
+        }
+        Ok(())
+    };
+
+    let mut budget = Budget::new(u64::MAX);
+    let mut bands = [band()];
+    let (peak, total) = allocated_while(|| read(&mut bands, &mut budget).unwrap());
+    let segments = bands[0].blocks[0].segments.len();
+    let used = budget.used();
+    eprintln!(
+        "{segments} empty segments from {input} bytes: {used} bytes counted, peak {peak}, \
+         {total} allocated"
+    );
+    assert_eq!(segments, 64 * 164);
+    assert_eq!(
+        used,
+        (164 * 127 * size_of::<usize>()) as u64,
+        "the capacities 164, 328, ..., 10 496 that doubling reaches, each counted whole"
+    );
+    assert!(
+        total as u64 <= used + UNCOUNTED,
+        "{total} bytes allocated, more than {UNCOUNTED} above the {used} counted"
+    );
+    match read(&mut [band()], &mut Budget::new(used - 1)) {
+        Err(Jp2Error::LimitExceeded { limit, needed }) => {
+            assert_eq!(limit, used - 1);
+            assert!(needed > limit, "{needed}");
+        }
+        other => panic!("expected LimitExceeded, got {other:?}"),
+    }
 }
