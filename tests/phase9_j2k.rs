@@ -68,12 +68,14 @@ fn parse_cod() {
         prog_order: 0,
         num_layers: 1,
         mct: 0,
-        num_decomp: 5,
-        cblk_width_exp: 4,
-        cblk_height_exp: 4,
-        cblk_style: 0,
-        transform: 1,
-        precinct_sizes: Vec::new(),
+        style: ComponentStyle {
+            num_decomp: 5,
+            cblk_width_exp: 4,
+            cblk_height_exp: 4,
+            cblk_style: 0,
+            transform: 1,
+            precinct_sizes: Vec::new(),
+        },
     };
     let mut writer = VecWriter::new();
     write_cod(&mut writer, &cod);
@@ -82,10 +84,10 @@ fn parse_cod() {
     let mut reader = SliceReader::new(&bytes[2..]);
     let parsed = read_cod(&mut reader).unwrap();
 
-    assert_eq!(parsed.num_decomp, 5);
-    assert_eq!(parsed.transform, 1);
+    assert_eq!(parsed.style.num_decomp, 5);
+    assert_eq!(parsed.style.transform, 1);
     assert_eq!(parsed.num_layers, 1);
-    assert_eq!(parsed.cblk_width_exp, 4);
+    assert_eq!(parsed.style.cblk_width_exp, 4);
 }
 
 #[test]
@@ -167,12 +169,14 @@ fn write_read_cod_roundtrip() {
         prog_order: 2,
         num_layers: 4,
         mct: 1,
-        num_decomp: 3,
-        cblk_width_exp: 3,
-        cblk_height_exp: 3,
-        cblk_style: 0,
-        transform: 0,
-        precinct_sizes: vec![0x44, 0x55, 0x66, 0x77],
+        style: ComponentStyle {
+            num_decomp: 3,
+            cblk_width_exp: 3,
+            cblk_height_exp: 3,
+            cblk_style: 0,
+            transform: 0,
+            precinct_sizes: vec![0x44, 0x55, 0x66, 0x77],
+        },
     };
 
     let mut writer = VecWriter::new();
@@ -186,11 +190,11 @@ fn write_read_cod_roundtrip() {
     assert_eq!(parsed.prog_order, 2);
     assert_eq!(parsed.num_layers, 4);
     assert_eq!(parsed.mct, 1);
-    assert_eq!(parsed.num_decomp, 3);
-    assert_eq!(parsed.cblk_width_exp, 3);
-    assert_eq!(parsed.cblk_height_exp, 3);
-    assert_eq!(parsed.transform, 0);
-    assert_eq!(parsed.precinct_sizes, [0x44, 0x55, 0x66, 0x77]);
+    assert_eq!(parsed.style.num_decomp, 3);
+    assert_eq!(parsed.style.cblk_width_exp, 3);
+    assert_eq!(parsed.style.cblk_height_exp, 3);
+    assert_eq!(parsed.style.transform, 0);
+    assert_eq!(parsed.style.precinct_sizes, [0x44, 0x55, 0x66, 0x77]);
 }
 
 #[test]
@@ -450,7 +454,7 @@ fn an_image_above_the_default_limit_is_refused() {
     }
     let header = j2k::j2k_read_header(&data).unwrap();
     let header_bytes = 3 * header.siz.comps.len()
-        + header.cod.precinct_sizes.len()
+        + header.cod.style.precinct_sizes.len()
         + 2 * header.qcd.stepsizes.len();
     match j2k::j2k_decode(&data) {
         Err(Jp2Error::LimitExceeded { limit, needed }) => {
@@ -938,11 +942,11 @@ fn coc_reads_a_component_index_of_two_bytes_from_257_components() {
         (
             comp,
             coc.coding_style,
-            coc.num_decomp,
-            coc.cblk_width_exp,
-            coc.cblk_height_exp,
-            coc.cblk_style,
-            coc.transform
+            coc.style.num_decomp,
+            coc.style.cblk_width_exp,
+            coc.style.cblk_height_exp,
+            coc.style.cblk_style,
+            coc.style.transform
         ),
         (300, 0, 3, 2, 1, 5, 0)
     );
@@ -952,7 +956,7 @@ fn coc_reads_a_component_index_of_two_bytes_from_257_components() {
     ];
     let mut reader = SliceReader::new(&bytes);
     let (comp, coc) = read_coc(&mut reader, 256).unwrap();
-    assert_eq!((comp, coc.precinct_sizes), (2, vec![0x77, 0x88]));
+    assert_eq!((comp, coc.style.precinct_sizes), (2, vec![0x77, 0x88]));
     assert_eq!(reader.remaining(), 0);
 }
 
@@ -1061,12 +1065,17 @@ fn the_header_alone_keeps_a_coc_or_rgn_that_decoding_refuses_as_it_keeps_such_a_
     let data = fixture("gray_lossless.j2k");
     let cod = segment_bytes(&data, COD);
     let ht_cod = with_segment(&data, COD, &with_byte(cod, 12, 0x40));
-    assert_eq!(j2k::j2k_read_header(&ht_cod).unwrap().cod.cblk_style, 0x40);
+    assert_eq!(
+        j2k::j2k_read_header(&ht_cod).unwrap().cod.style.cblk_style,
+        0x40
+    );
     assert_unsupported(&ht_cod, "COD: code-block style 0x40");
 
     let ht_coc = insert_before(&data, QCD, &with_byte(&as_coc(cod, 0), 9, 0x40));
     assert_eq!(
-        j2k::j2k_read_header(&ht_coc).unwrap().coc[&0].cblk_style,
+        j2k::j2k_read_header(&ht_coc).unwrap().coc[&0]
+            .style
+            .cblk_style,
         0x40
     );
     assert_unsupported(&ht_coc, "COC: code-block style 0x40");
@@ -1152,7 +1161,7 @@ fn the_main_header_keeps_its_coc_and_rgn_markers() {
     let header =
         j2k::j2k_read_header(&insert_before(&data, QCD, &[coc, rgn(0, 0, 4)].concat())).unwrap();
     assert_eq!(header.coc.keys().copied().collect::<Vec<_>>(), [0]);
-    assert_eq!(header.coc[&0].cblk_style, 0x05);
+    assert_eq!(header.coc[&0].style.cblk_style, 0x05);
     assert_eq!(header.rgn.get(&0).map(|rgn| rgn.shift), Some(4));
 }
 

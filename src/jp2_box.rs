@@ -1,9 +1,11 @@
 /// Phase 10: JP2 Box Parser
 ///
 /// JP2 wraps a J2K codestream in a box-based file format (ISO 15444-1 Annex I).
+use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
+use crate::j2k;
 use crate::stream::{SliceReader, VecWriter};
-use crate::ColorSpec;
+use crate::{ChannelType, ColorSpec};
 
 // ── Box type constants (4-byte big-endian) ──
 
@@ -153,15 +155,11 @@ pub fn read_colr(body: &[u8]) -> Result<Option<ColorSpec>> {
             [a, b, c, d, ..] => Ok(Some(ColorSpec::Enumerated(u32::from_be_bytes([
                 *a, *b, *c, *d,
             ])))),
-            _ => Err(Jp2Error::InvalidData(
-                "colr: method 1 without its EnumCS".to_string(),
-            )),
+            _ => Err(invalid("colr: method 1 without its EnumCS")),
         },
         [2, _, _, profile @ ..] => Ok(Some(ColorSpec::Icc(profile.to_vec()))),
         [_, _, _, ..] => Ok(None),
-        _ => Err(Jp2Error::InvalidData(
-            "colr: shorter than METH, PREC and APPROX".to_string(),
-        )),
+        _ => Err(invalid("colr: shorter than METH, PREC and APPROX")),
     }
 }
 
@@ -178,4 +176,162 @@ pub fn write_colr(writer: &mut VecWriter, color: &ColorSpec) {
             writer.write_bytes(profile);
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Palette {
+    pub(crate) entries: usize,
+    pub(crate) columns: Vec<PaletteColumn>,
+    pub(crate) values: Vec<i32>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct PaletteColumn {
+    pub(crate) precision: u32,
+    pub(crate) signed: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelMapping {
+    pub(crate) component: u16,
+    pub(crate) column: Option<u8>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChannelDescription {
+    pub(crate) channel: u16,
+    pub(crate) channel_type: ChannelType,
+    pub(crate) association: u16,
+}
+
+pub(crate) fn invalid(what: impl Into<String>) -> Jp2Error {
+    Jp2Error::InvalidData(what.into())
+}
+
+pub(crate) fn read_palette(body: &[u8], budget: &mut Budget) -> Result<Palette> {
+    let [e0, e1, count, rest @ ..] = body else {
+        return Err(invalid("pclr: shorter than NE and NPC"));
+    };
+    let entries = usize::from(u16::from_be_bytes([*e0, *e1]));
+    if !(1..=1024).contains(&entries) {
+        return Err(invalid(format!("pclr: {entries} entries, not 1 to 1024")));
+    }
+    let count = usize::from(*count);
+    if count == 0 {
+        return Err(invalid("pclr: no palette columns"));
+    }
+    let (depths, table) = rest
+        .split_at_checked(count)
+        .ok_or_else(|| invalid("pclr: shorter than its column depths"))?;
+    budget.charge::<PaletteColumn>(count as u64)?;
+    let mut columns = Vec::with_capacity(count);
+    for (i, &b) in depths.iter().enumerate() {
+        let precision = u32::from(b & 0x7F) + 1;
+        if precision > j2k::MAX_PRECISION {
+            return Err(Jp2Error::UnsupportedFeature(format!(
+                "pclr: palette column {i} of {precision} bits; at most {} is decoded",
+                j2k::MAX_PRECISION
+            )));
+        }
+        columns.push(PaletteColumn {
+            precision,
+            signed: b & 0x80 != 0,
+        });
+    }
+    budget.charge::<usize>(count as u64)?;
+    let widths: Vec<usize> = columns
+        .iter()
+        .map(|c| c.precision.div_ceil(8) as usize)
+        .collect();
+    let entry_len: usize = widths.iter().sum();
+    if table.len() < entries * entry_len {
+        return Err(invalid(format!(
+            "pclr: {} bytes for {entries} entries of {entry_len}",
+            table.len()
+        )));
+    }
+    budget.charge::<i32>((entries * count) as u64)?;
+    let mut values = Vec::with_capacity(entries * count);
+    let mut at = 0;
+    for _ in 0..entries {
+        for (column, &width) in columns.iter().zip(&widths) {
+            let raw = table[at..at + width]
+                .iter()
+                .fold(0u32, |v, &b| (v << 8) | u32::from(b));
+            at += width;
+            let unused = 32 - column.precision;
+            let low = raw << unused;
+            values.push(if column.signed {
+                (low as i32) >> unused
+            } else {
+                (low >> unused) as i32
+            });
+        }
+    }
+    Ok(Palette {
+        entries,
+        columns,
+        values,
+    })
+}
+
+pub(crate) fn read_mapping(body: &[u8], budget: &mut Budget) -> Result<Vec<ChannelMapping>> {
+    if body.is_empty() || body.len() % 4 != 0 {
+        return Err(invalid(format!(
+            "cmap: {} bytes, not a whole number of 4-byte channels",
+            body.len()
+        )));
+    }
+    budget.charge::<ChannelMapping>((body.len() / 4) as u64)?;
+    let mut mapping = Vec::with_capacity(body.len() / 4);
+    for (i, e) in body.chunks_exact(4).enumerate() {
+        let component = u16::from_be_bytes([e[0], e[1]]);
+        let column = match (e[2], e[3]) {
+            (0, 0) => None,
+            (0, pcol) => {
+                return Err(invalid(format!(
+                    "cmap: channel {i} used directly with PCOL {pcol}"
+                )))
+            }
+            (1, pcol) => Some(pcol),
+            (mtyp, _) => {
+                return Err(invalid(format!(
+                    "cmap: channel {i} of reserved MTYP {mtyp}"
+                )))
+            }
+        };
+        mapping.push(ChannelMapping { component, column });
+    }
+    Ok(mapping)
+}
+
+pub(crate) fn read_channels(body: &[u8], budget: &mut Budget) -> Result<Vec<ChannelDescription>> {
+    let [n0, n1, rest @ ..] = body else {
+        return Err(invalid("cdef: shorter than N"));
+    };
+    let n = usize::from(u16::from_be_bytes([*n0, *n1]));
+    if rest.len() < 6 * n {
+        return Err(invalid(format!(
+            "cdef: {} bytes for {n} descriptions",
+            rest.len()
+        )));
+    }
+    budget.charge::<ChannelDescription>(n as u64)?;
+    let mut descriptions = Vec::with_capacity(n);
+    for d in rest.chunks_exact(6).take(n) {
+        let field = |i: usize| u16::from_be_bytes([d[i], d[i + 1]]);
+        let channel_type = match field(2) {
+            0 => ChannelType::Color,
+            1 => ChannelType::Opacity,
+            2 => ChannelType::PremultipliedOpacity,
+            65535 => ChannelType::Unspecified,
+            typ => return Err(invalid(format!("cdef: reserved Typ {typ}"))),
+        };
+        descriptions.push(ChannelDescription {
+            channel: field(0),
+            channel_type,
+            association: field(4),
+        });
+    }
+    Ok(descriptions)
 }

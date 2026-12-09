@@ -24,7 +24,7 @@ fn compat_decode_gray_lossless() {
     assert_eq!(header.siz.comps[0].dy, 1);
 
     // COD: should be reversible (5/3 wavelet)
-    assert_eq!(header.cod.transform, 1); // 1 = 5/3 reversible
+    assert_eq!(header.cod.style.transform, 1); // 1 = 5/3 reversible
 }
 
 #[test]
@@ -43,7 +43,7 @@ fn compat_decode_rgb_lossless() {
     }
 
     // Should use reversible transform
-    assert_eq!(header.cod.transform, 1);
+    assert_eq!(header.cod.style.transform, 1);
 }
 
 #[test]
@@ -54,7 +54,7 @@ fn compat_decode_lossy() {
     assert_eq!(header.siz.num_comps, 1);
     assert_eq!(header.siz.width, 29);
     assert_eq!(header.siz.height, 23);
-    assert_eq!(header.cod.transform, 0);
+    assert_eq!(header.cod.style.transform, 0);
 }
 
 #[test]
@@ -78,5 +78,5 @@ fn compat_multi_resolution() {
     let header = justjp2::j2k::j2k_read_header(&data).unwrap();
     assert_eq!(header.siz.width, 61);
     assert_eq!(header.siz.height, 45);
-    assert_eq!(header.cod.num_decomp, 5);
+    assert_eq!(header.cod.style.num_decomp, 5);
 }

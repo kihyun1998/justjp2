@@ -79,121 +79,203 @@ impl Progression {
 
 type PrecinctKey = ((u64, u64, u64, u64), u32, u32, u32);
 
-/// The packets of a tile whose top-left corner on the reference grid is
-/// (`tile_x0`, `tile_y0`), with `num_layers` layers, in the progression
-/// order volumes `progressions` one after another (T.800 B.12.1, B.12.2).
-/// Within a volume a resolution and component start at the first layer no
-/// earlier volume included, so no packet appears twice; a packet outside
-/// every volume does not appear. A resolution with no precincts has no
-/// packets. The list, and for a position-led order a key for each precinct,
-/// are charged to `budget` before they are allocated.
-///
-/// # Errors
-/// `LimitExceeded` when `budget` cannot take them.
-pub fn packet_order(
-    progressions: &[Progression],
+/// The packets of a tile with `num_layers` layers, in the progression order
+/// volumes `progressions` one after another (T.800 B.12.1, B.12.2), counted
+/// when it is made and listed by [`PacketOrder::list`]. Within a volume a
+/// resolution and component start at the first layer no earlier volume
+/// included, so no packet appears twice; a packet outside every volume does
+/// not appear. A resolution with no precincts has no packets.
+pub struct PacketOrder<'a> {
+    progressions: &'a [Progression],
+    comps: &'a [PiComponent],
     num_layers: u32,
-    tile_x0: u32,
-    tile_y0: u32,
-    comps: &[PiComponent],
-    budget: &mut Budget,
-) -> Result<Vec<PacketIndex>> {
-    let total = precinct_total(comps);
-    let count = packet_count(progressions, num_layers, comps, budget)?;
-    let mut next = NextLayers::charged(comps, budget)?;
-    budget.charge::<PacketIndex>(count)?;
-    let mut packets = Vec::with_capacity(count as usize);
-    let mut keyed: Vec<PrecinctKey> = Vec::new();
-    if progressions.iter().any(|p| is_position_led(p.order)) {
-        budget.charge::<PrecinctKey>(total)?;
-        keyed.reserve_exact(total as usize);
-    }
-    for volume in progressions {
-        let bounds = Bounds::of(volume, num_layers, comps);
-        let mut push = |layer, res, comp, precinct| {
-            packets.push(PacketIndex {
-                layer,
-                res,
-                comp,
-                precinct,
-            })
+    max_res: u32,
+    next: NextLayers,
+    count: u64,
+}
+
+impl<'a> PacketOrder<'a> {
+    /// Count the packets of `progressions` over `comps`, without listing
+    /// them. The next layer it keeps per resolution of each component, for
+    /// the count and again for the list, is charged to `budget` once.
+    ///
+    /// # Errors
+    /// `LimitExceeded` when `budget` cannot take that state.
+    pub fn new(
+        progressions: &'a [Progression],
+        num_layers: u32,
+        comps: &'a [PiComponent],
+        budget: &mut Budget,
+    ) -> Result<Self> {
+        let max_res = comps
+            .iter()
+            .map(|c| c.resolutions.len() as u32)
+            .max()
+            .unwrap_or(0);
+        let mut order = Self {
+            progressions,
+            comps,
+            num_layers,
+            max_res,
+            next: NextLayers::charged(comps, budget)?,
+            count: 0,
         };
-        match volume.order {
-            ProgOrder::Lrcp | ProgOrder::Rlcp => {
-                let lrcp = volume.order == ProgOrder::Lrcp;
-                let (outer, inner) = if lrcp {
-                    (0..bounds.layer_end, bounds.res.clone())
-                } else {
-                    (bounds.res.clone(), 0..bounds.layer_end)
-                };
-                for o in outer {
-                    for i in inner.clone() {
-                        let (layer, res) = if lrcp { (o, i) } else { (i, o) };
-                        for comp in bounds.comp.clone() {
-                            if next.get(comp, res).is_some_and(|n| layer >= n) {
-                                for precinct in 0..precincts(comps, comp, res) {
-                                    push(layer, res, comp, precinct as u32);
-                                }
-                            }
-                        }
+        order.count = order.count_packets();
+        Ok(order)
+    }
+
+    /// The number of packets [`PacketOrder::list`] gives.
+    pub fn count(&self) -> u64 {
+        self.count
+    }
+
+    /// The packets of a tile whose top-left corner on the reference grid is
+    /// (`tile_x0`, `tile_y0`), in order. The list, and for a position-led
+    /// order a key for each precinct, are charged to `budget` before they
+    /// are allocated.
+    ///
+    /// # Errors
+    /// `LimitExceeded` when `budget` cannot take them.
+    pub fn list(
+        mut self,
+        tile_x0: u32,
+        tile_y0: u32,
+        budget: &mut Budget,
+    ) -> Result<Vec<PacketIndex>> {
+        budget.charge::<PacketIndex>(self.count)?;
+        let mut packets = Vec::with_capacity(self.count as usize);
+        let mut keyed: Vec<PrecinctKey> = Vec::new();
+        if self.progressions.iter().any(|p| is_position_led(p.order)) {
+            let total = precinct_total(self.comps);
+            budget.charge::<PrecinctKey>(total)?;
+            keyed.reserve_exact(total as usize);
+        }
+        for volume in self.progressions {
+            let bounds = self.bounds(volume);
+            match volume.order {
+                ProgOrder::Lrcp | ProgOrder::Rlcp => {
+                    self.list_layer_led(volume.order == ProgOrder::Lrcp, &bounds, &mut packets)
+                }
+                order => self.list_position_led(
+                    order,
+                    &bounds,
+                    (tile_x0, tile_y0),
+                    &mut keyed,
+                    &mut packets,
+                ),
+            }
+            self.next.advance(&bounds);
+        }
+        Ok(packets)
+    }
+
+    fn bounds(&self, volume: &Progression) -> Bounds {
+        let res_end = volume.res_end.min(self.max_res);
+        let comp_end = volume.comp_end.min(self.comps.len() as u32);
+        Bounds {
+            layer_end: volume.layer_end.min(self.num_layers),
+            res: volume.res_start.min(res_end)..res_end,
+            comp: volume.comp_start.min(comp_end)..comp_end,
+        }
+    }
+
+    fn count_packets(&mut self) -> u64 {
+        let mut count = 0u64;
+        for volume in self.progressions {
+            let bounds = self.bounds(volume);
+            for comp in bounds.comp.clone() {
+                for res in bounds.res.clone() {
+                    if let Some(n) = self.next.get(comp, res) {
+                        let layers = bounds.layer_end.saturating_sub(n);
+                        count = count.saturating_add(
+                            u64::from(layers).saturating_mul(precincts(self.comps, comp, res)),
+                        );
                     }
                 }
             }
-            ProgOrder::Rpcl | ProgOrder::Pcrl | ProgOrder::Cprl => {
-                keyed.clear();
+            self.next.advance(&bounds);
+        }
+        self.next.reset();
+        count
+    }
+
+    fn list_layer_led(&self, lrcp: bool, bounds: &Bounds, packets: &mut Vec<PacketIndex>) {
+        let (outer, inner) = if lrcp {
+            (0..bounds.layer_end, bounds.res.clone())
+        } else {
+            (bounds.res.clone(), 0..bounds.layer_end)
+        };
+        for o in outer {
+            for i in inner.clone() {
+                let (layer, res) = if lrcp { (o, i) } else { (i, o) };
                 for comp in bounds.comp.clone() {
-                    let c = &comps[comp as usize];
-                    let levels = (c.resolutions.len() as u32).saturating_sub(1);
-                    for res in bounds.res.clone() {
-                        let Some(r) = c.resolutions.get(res as usize) else {
-                            break;
-                        };
-                        if next.get(comp, res).is_some_and(|n| n >= bounds.layer_end) {
-                            continue;
+                    if self.next.get(comp, res).is_some_and(|n| layer >= n) {
+                        for precinct in 0..precincts(self.comps, comp, res) {
+                            packets.push(PacketIndex {
+                                layer,
+                                res,
+                                comp,
+                                precinct: precinct as u32,
+                            });
                         }
-                        let level = levels - res;
-                        for py in 0..r.precincts_down {
-                            let y = start_on_grid(r.y0, r.ppy, c.dy, level, tile_y0, py);
-                            for px in 0..r.precincts_across {
-                                let x = start_on_grid(r.x0, r.ppx, c.dx, level, tile_x0, px);
-                                let (c64, r64) = (u64::from(comp), u64::from(res));
-                                let key = match volume.order {
-                                    ProgOrder::Rpcl => (r64, y, x, c64),
-                                    ProgOrder::Pcrl => (y, x, c64, r64),
-                                    _ => (c64, y, x, r64),
-                                };
-                                keyed.push((key, res, comp, px + py * r.precincts_across));
-                            }
-                        }
-                    }
-                }
-                keyed.sort_unstable_by_key(|&(key, ..)| key);
-                for &(_, res, comp, precinct) in &keyed {
-                    let first = next.get(comp, res).unwrap_or(0);
-                    for layer in first..bounds.layer_end {
-                        push(layer, res, comp, precinct);
                     }
                 }
             }
         }
-        next.advance(&bounds);
     }
-    Ok(packets)
-}
 
-/// The number of packets [`packet_order`] gives for the same arguments,
-/// found without listing them; the state it keeps per resolution of each
-/// component is charged to `budget`.
-///
-/// # Errors
-/// `LimitExceeded` when `budget` cannot take that state.
-pub fn packet_count(
-    progressions: &[Progression],
-    num_layers: u32,
-    comps: &[PiComponent],
-    budget: &mut Budget,
-) -> Result<u64> {
-    Ok(NextLayers::charged(comps, budget)?.count(progressions, num_layers, comps))
+    fn list_position_led(
+        &self,
+        order: ProgOrder,
+        bounds: &Bounds,
+        (tile_x0, tile_y0): (u32, u32),
+        keyed: &mut Vec<PrecinctKey>,
+        packets: &mut Vec<PacketIndex>,
+    ) {
+        keyed.clear();
+        for comp in bounds.comp.clone() {
+            let c = &self.comps[comp as usize];
+            let levels = (c.resolutions.len() as u32).saturating_sub(1);
+            for res in bounds.res.clone() {
+                let Some(r) = c.resolutions.get(res as usize) else {
+                    break;
+                };
+                if self
+                    .next
+                    .get(comp, res)
+                    .is_some_and(|n| n >= bounds.layer_end)
+                {
+                    continue;
+                }
+                let level = levels - res;
+                for py in 0..r.precincts_down {
+                    let y = start_on_grid(r.y0, r.ppy, c.dy, level, tile_y0, py);
+                    for px in 0..r.precincts_across {
+                        let x = start_on_grid(r.x0, r.ppx, c.dx, level, tile_x0, px);
+                        let (c64, r64) = (u64::from(comp), u64::from(res));
+                        let key = match order {
+                            ProgOrder::Rpcl => (r64, y, x, c64),
+                            ProgOrder::Pcrl => (y, x, c64, r64),
+                            _ => (c64, y, x, r64),
+                        };
+                        keyed.push((key, res, comp, px + py * r.precincts_across));
+                    }
+                }
+            }
+        }
+        keyed.sort_unstable_by_key(|&(key, ..)| key);
+        for &(_, res, comp, precinct) in keyed.iter() {
+            let first = self.next.get(comp, res).unwrap_or(0);
+            for layer in first..bounds.layer_end {
+                packets.push(PacketIndex {
+                    layer,
+                    res,
+                    comp,
+                    precinct,
+                });
+            }
+        }
+    }
 }
 
 fn is_position_led(order: ProgOrder) -> bool {
@@ -223,23 +305,6 @@ struct Bounds {
     comp: std::ops::Range<u32>,
 }
 
-impl Bounds {
-    fn of(volume: &Progression, num_layers: u32, comps: &[PiComponent]) -> Self {
-        let max_res = comps
-            .iter()
-            .map(|c| c.resolutions.len() as u32)
-            .max()
-            .unwrap_or(0);
-        let res_end = volume.res_end.min(max_res);
-        let comp_end = volume.comp_end.min(comps.len() as u32);
-        Self {
-            layer_end: volume.layer_end.min(num_layers),
-            res: volume.res_start.min(res_end)..res_end,
-            comp: volume.comp_start.min(comp_end)..comp_end,
-        }
-    }
-}
-
 struct NextLayers(Vec<Vec<u32>>);
 
 impl NextLayers {
@@ -249,6 +314,12 @@ impl NextLayers {
         Ok(Self(
             comps.iter().map(|c| vec![0; c.resolutions.len()]).collect(),
         ))
+    }
+
+    fn reset(&mut self) {
+        for levels in &mut self.0 {
+            levels.fill(0);
+        }
     }
 
     fn get(&self, comp: u32, res: u32) -> Option<u32> {
@@ -264,30 +335,6 @@ impl NextLayers {
                 }
             }
         }
-    }
-
-    fn count(
-        mut self,
-        progressions: &[Progression],
-        num_layers: u32,
-        comps: &[PiComponent],
-    ) -> u64 {
-        let mut count = 0u64;
-        for volume in progressions {
-            let bounds = Bounds::of(volume, num_layers, comps);
-            for comp in bounds.comp.clone() {
-                for res in bounds.res.clone() {
-                    if let Some(n) = self.get(comp, res) {
-                        let layers = bounds.layer_end.saturating_sub(n);
-                        count = count.saturating_add(
-                            u64::from(layers).saturating_mul(precincts(comps, comp, res)),
-                        );
-                    }
-                }
-            }
-            self.advance(&bounds);
-        }
-        count
     }
 }
 

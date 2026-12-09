@@ -50,32 +50,6 @@ pub struct Jp2File<'a> {
     channels: Option<Vec<ChannelDescription>>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Palette {
-    entries: usize,
-    columns: Vec<PaletteColumn>,
-    values: Vec<i32>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct PaletteColumn {
-    precision: u32,
-    signed: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ChannelMapping {
-    component: u16,
-    column: Option<u8>,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct ChannelDescription {
-    channel: u16,
-    channel_type: ChannelType,
-    association: u16,
-}
-
 /// Read a JP2 file: the signature, file type and header boxes, up to its
 /// first contiguous codestream box.
 ///
@@ -180,144 +154,12 @@ fn read_jp2h(content: &[u8], file: &mut Jp2File, budget: &mut Budget) -> Result<
     }
 }
 
-fn invalid(what: impl Into<String>) -> Jp2Error {
-    Jp2Error::InvalidData(what.into())
-}
-
 fn set_once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<()> {
     if slot.is_some() {
         return Err(invalid(format!("a second {name} box in the JP2 header")));
     }
     *slot = Some(value);
     Ok(())
-}
-
-fn read_palette(body: &[u8], budget: &mut Budget) -> Result<Palette> {
-    let [e0, e1, count, rest @ ..] = body else {
-        return Err(invalid("pclr: shorter than NE and NPC"));
-    };
-    let entries = usize::from(u16::from_be_bytes([*e0, *e1]));
-    if !(1..=1024).contains(&entries) {
-        return Err(invalid(format!("pclr: {entries} entries, not 1 to 1024")));
-    }
-    let count = usize::from(*count);
-    if count == 0 {
-        return Err(invalid("pclr: no palette columns"));
-    }
-    let (depths, table) = rest
-        .split_at_checked(count)
-        .ok_or_else(|| invalid("pclr: shorter than its column depths"))?;
-    budget.charge::<PaletteColumn>(count as u64)?;
-    let mut columns = Vec::with_capacity(count);
-    for (i, &b) in depths.iter().enumerate() {
-        let precision = u32::from(b & 0x7F) + 1;
-        if precision > j2k::MAX_PRECISION {
-            return Err(Jp2Error::UnsupportedFeature(format!(
-                "pclr: palette column {i} of {precision} bits; at most {} is decoded",
-                j2k::MAX_PRECISION
-            )));
-        }
-        columns.push(PaletteColumn {
-            precision,
-            signed: b & 0x80 != 0,
-        });
-    }
-    budget.charge::<usize>(count as u64)?;
-    let widths: Vec<usize> = columns
-        .iter()
-        .map(|c| c.precision.div_ceil(8) as usize)
-        .collect();
-    let entry_len: usize = widths.iter().sum();
-    if table.len() < entries * entry_len {
-        return Err(invalid(format!(
-            "pclr: {} bytes for {entries} entries of {entry_len}",
-            table.len()
-        )));
-    }
-    budget.charge::<i32>((entries * count) as u64)?;
-    let mut values = Vec::with_capacity(entries * count);
-    let mut at = 0;
-    for _ in 0..entries {
-        for (column, &width) in columns.iter().zip(&widths) {
-            let raw = table[at..at + width]
-                .iter()
-                .fold(0u32, |v, &b| (v << 8) | u32::from(b));
-            at += width;
-            let unused = 32 - column.precision;
-            let low = raw << unused;
-            values.push(if column.signed {
-                (low as i32) >> unused
-            } else {
-                (low >> unused) as i32
-            });
-        }
-    }
-    Ok(Palette {
-        entries,
-        columns,
-        values,
-    })
-}
-
-fn read_mapping(body: &[u8], budget: &mut Budget) -> Result<Vec<ChannelMapping>> {
-    if body.is_empty() || body.len() % 4 != 0 {
-        return Err(invalid(format!(
-            "cmap: {} bytes, not a whole number of 4-byte channels",
-            body.len()
-        )));
-    }
-    budget.charge::<ChannelMapping>((body.len() / 4) as u64)?;
-    let mut mapping = Vec::with_capacity(body.len() / 4);
-    for (i, e) in body.chunks_exact(4).enumerate() {
-        let component = u16::from_be_bytes([e[0], e[1]]);
-        let column = match (e[2], e[3]) {
-            (0, 0) => None,
-            (0, pcol) => {
-                return Err(invalid(format!(
-                    "cmap: channel {i} used directly with PCOL {pcol}"
-                )))
-            }
-            (1, pcol) => Some(pcol),
-            (mtyp, _) => {
-                return Err(invalid(format!(
-                    "cmap: channel {i} of reserved MTYP {mtyp}"
-                )))
-            }
-        };
-        mapping.push(ChannelMapping { component, column });
-    }
-    Ok(mapping)
-}
-
-fn read_channels(body: &[u8], budget: &mut Budget) -> Result<Vec<ChannelDescription>> {
-    let [n0, n1, rest @ ..] = body else {
-        return Err(invalid("cdef: shorter than N"));
-    };
-    let n = usize::from(u16::from_be_bytes([*n0, *n1]));
-    if rest.len() < 6 * n {
-        return Err(invalid(format!(
-            "cdef: {} bytes for {n} descriptions",
-            rest.len()
-        )));
-    }
-    budget.charge::<ChannelDescription>(n as u64)?;
-    let mut descriptions = Vec::with_capacity(n);
-    for d in rest.chunks_exact(6).take(n) {
-        let field = |i: usize| u16::from_be_bytes([d[i], d[i + 1]]);
-        let channel_type = match field(2) {
-            0 => ChannelType::Color,
-            1 => ChannelType::Opacity,
-            2 => ChannelType::PremultipliedOpacity,
-            65535 => ChannelType::Unspecified,
-            typ => return Err(invalid(format!("cdef: reserved Typ {typ}"))),
-        };
-        descriptions.push(ChannelDescription {
-            channel: field(0),
-            channel_type,
-            association: field(4),
-        });
-    }
-    Ok(descriptions)
 }
 
 impl<'a> Jp2File<'a> {
@@ -348,7 +190,8 @@ impl<'a> Jp2File<'a> {
     /// hold; `LimitExceeded` at `budget`'s limit.
     pub fn apply(self, mut image: Image, budget: &mut Budget) -> Result<Image> {
         if let (Some(palette), Some(mapping)) = (&self.palette, &self.mapping) {
-            image.components = map_channels(&image.components, palette, mapping, budget)?;
+            let components = std::mem::take(&mut image.components);
+            image.components = map_channels(components, palette, mapping, budget)?;
         }
         for component in &mut image.components {
             component.channel_type = ChannelType::Color;
@@ -362,23 +205,39 @@ impl<'a> Jp2File<'a> {
 }
 
 fn map_channels(
-    components: &[Component],
+    mut components: Vec<Component>,
     palette: &Palette,
     mapping: &[ChannelMapping],
     budget: &mut Budget,
 ) -> Result<Vec<Component>> {
     budget.charge::<Component>(mapping.len() as u64)?;
+    let image_components = components.len();
+    budget.charge::<usize>(image_components as u64)?;
+    let mut last_use = vec![usize::MAX; image_components];
+    for (i, m) in mapping.iter().enumerate() {
+        if let Some(last) = last_use.get_mut(usize::from(m.component)) {
+            *last = i;
+        }
+    }
     let mut channels = Vec::with_capacity(mapping.len());
-    for m in mapping {
-        let source = components.get(usize::from(m.component)).ok_or_else(|| {
+    for (i, m) in mapping.iter().enumerate() {
+        let component = usize::from(m.component);
+        let source = components.get_mut(component).ok_or_else(|| {
             invalid(format!(
-                "cmap: component {} of an image of {}",
-                m.component,
-                components.len()
+                "cmap: component {} of an image of {image_components}",
+                m.component
             ))
         })?;
-        budget.charge::<i32>(source.data.len() as u64)?;
+        let takes = m.column.is_none() && last_use[component] == i;
+        if !takes {
+            budget.charge::<i32>(source.data.len() as u64)?;
+        }
         let (data, precision, signed) = match m.column {
+            None if takes => (
+                std::mem::take(&mut source.data),
+                source.precision,
+                source.signed,
+            ),
             None => (source.data.clone(), source.precision, source.signed),
             Some(column) => {
                 let column = usize::from(column);
@@ -468,8 +327,6 @@ fn define_channels(
         }
     }
 
-    budget.charge::<usize>(n as u64)?;
-    let mut order: Vec<usize> = (0..n).collect();
     budget.charge::<usize>(descriptions.len() as u64)?;
     let mut at: Vec<usize> = descriptions
         .iter()
@@ -480,7 +337,7 @@ fn define_channels(
             continue;
         };
         if d.channel_type == ChannelType::Color && cn != acn {
-            order.swap(cn, acn);
+            components.swap(cn, acn);
             for later in &mut at[i + 1..] {
                 if *later == cn {
                     *later = acn;
@@ -488,18 +345,6 @@ fn define_channels(
                     *later = cn;
                 }
             }
-        }
-    }
-    budget.charge::<usize>(n as u64)?;
-    let mut rank = vec![0; n];
-    for (position, &channel) in order.iter().enumerate() {
-        rank[channel] = position;
-    }
-    for i in 0..n {
-        while rank[i] != i {
-            let r = rank[i];
-            components.swap(i, r);
-            rank.swap(i, r);
         }
     }
     Ok(components)

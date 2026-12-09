@@ -66,51 +66,41 @@ impl SizComp {
 
 #[derive(Debug, Clone)]
 pub struct CodMarker {
-    pub coding_style: u8,    // Scod
-    pub prog_order: u8,      // SGcod: progression order
-    pub num_layers: u16,     // SGcod: number of layers
-    pub mct: u8,             // SGcod: multiple component transform (0 or 1)
-    pub num_decomp: u8,      // SPcod: number of decomposition levels
-    pub cblk_width_exp: u8,  // SPcod: code-block width exponent offset (actual = 2^(exp+2))
-    pub cblk_height_exp: u8, // SPcod: code-block height exponent offset
-    pub cblk_style: u8,      // SPcod: code-block coding style
-    pub transform: u8,       // SPcod: wavelet transform (0=9/7, 1=5/3)
-    /// SPcod precinct sizes (Table A.21), one byte per resolution level from
+    pub coding_style: u8, // Scod
+    pub prog_order: u8,   // SGcod: progression order
+    pub num_layers: u16,  // SGcod: number of layers
+    pub mct: u8,          // SGcod: multiple component transform (0 or 1)
+    /// SPcod: the coding style of every component a COC does not override.
+    pub style: ComponentStyle,
+}
+
+/// The coding style of one component, as COD's SPcod or COC's SPcoc gives
+/// it (T.800 Table A.15): the two are laid out alike.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComponentStyle {
+    /// The number of decomposition levels.
+    pub num_decomp: u8,
+    /// The code-block width exponent offset: the width is 2^(exp+2).
+    pub cblk_width_exp: u8,
+    /// The code-block height exponent offset.
+    pub cblk_height_exp: u8,
+    /// The code-block coding style.
+    pub cblk_style: u8,
+    /// The wavelet transform: 0 for the 9/7, 1 for the 5/3.
+    pub transform: u8,
+    /// The precinct sizes (Table A.21), one byte per resolution level from
     /// the NL·LL band up, PPx in the low four bits and PPy in the high four;
-    /// present when Scod bit 0 is set, empty otherwise.
+    /// present when bit 0 of Scod or Scoc is set, empty otherwise.
     pub precinct_sizes: Vec<u8>,
 }
 
-impl CodMarker {
-    /// The coding style COD gives every component a COC does not override:
-    /// its SPcod, with the precinct bit of Scod.
-    pub fn component_style(&self) -> CocMarker {
-        CocMarker {
-            coding_style: self.coding_style & 0x01,
-            num_decomp: self.num_decomp,
-            cblk_width_exp: self.cblk_width_exp,
-            cblk_height_exp: self.cblk_height_exp,
-            cblk_style: self.cblk_style,
-            transform: self.transform,
-            precinct_sizes: self.precinct_sizes.clone(),
-        }
-    }
-}
-
-/// The coding style of one component, as a COC marker segment gives it
-/// (T.800 A.6.2): Scoc and the SPcoc fields, laid out as COD's SPcod.
+/// A COC marker segment's fields after its component index (T.800 A.6.2).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CocMarker {
     /// Scoc: bit 0 set when the precinct sizes follow.
     pub coding_style: u8,
-    pub num_decomp: u8,
-    pub cblk_width_exp: u8,
-    pub cblk_height_exp: u8,
-    pub cblk_style: u8,
-    pub transform: u8,
-    /// One byte per resolution level from the NL·LL band up, PPx in the low
-    /// four bits and PPy in the high four; empty when Scoc bit 0 is clear.
-    pub precinct_sizes: Vec<u8>,
+    /// SPcoc.
+    pub style: ComponentStyle,
 }
 
 // ── QCD marker data ──
@@ -234,29 +224,63 @@ pub(crate) fn read_cod_with_budget(
     let prog_order = reader.read_u8()?; // SGcod: progression order
     let num_layers = reader.read_u16_be()?; // SGcod: number of layers
     let mct = reader.read_u8()?; // SGcod: MCT
-    let num_decomp = reader.read_u8()?; // SPcod: decomposition levels
-    let cblk_width_exp = reader.read_u8()?; // SPcod: cblk width exp
-    let cblk_height_exp = reader.read_u8()?; // SPcod: cblk height exp
-    let cblk_style = reader.read_u8()?; // SPcod: cblk style
-    let transform = reader.read_u8()?; // SPcod: wavelet transform
-    let precinct_sizes = if coding_style & 0x01 != 0 {
-        let count = usize::from(num_decomp) + 1;
-        if length < 12 + count {
-            return Err(Jp2Error::InvalidData(format!(
-                "COD of {length} bytes cannot hold {count} precinct sizes"
-            )));
-        }
-        read_precinct_sizes(reader, count, budget)?
-    } else {
-        Vec::new()
-    };
-    reader.skip(length - 12 - precinct_sizes.len())?;
-
+    let style = read_component_style(reader, "COD", coding_style, length, 12, budget)?;
     Ok(CodMarker {
         coding_style,
         prog_order,
         num_layers,
         mct,
+        style,
+    })
+}
+
+/// Write COD marker segment (marker code + length + payload).
+pub fn write_cod(writer: &mut VecWriter, cod: &CodMarker) {
+    writer.write_u16_be(COD);
+    let style = &cod.style;
+    writer.write_u16_be(12 + style.precinct_sizes.len() as u16);
+    writer.write_u8(cod.coding_style);
+    writer.write_u8(cod.prog_order);
+    writer.write_u16_be(cod.num_layers);
+    writer.write_u8(cod.mct);
+    writer.write_u8(style.num_decomp);
+    writer.write_u8(style.cblk_width_exp);
+    writer.write_u8(style.cblk_height_exp);
+    writer.write_u8(style.cblk_style);
+    writer.write_u8(style.transform);
+    for &size in &style.precinct_sizes {
+        writer.write_u8(size);
+    }
+}
+
+fn read_component_style(
+    reader: &mut SliceReader,
+    name: &str,
+    coding_style: u8,
+    length: usize,
+    fixed: usize,
+    budget: &mut Budget,
+) -> Result<ComponentStyle> {
+    let num_decomp = reader.read_u8()?;
+    let cblk_width_exp = reader.read_u8()?;
+    let cblk_height_exp = reader.read_u8()?;
+    let cblk_style = reader.read_u8()?;
+    let transform = reader.read_u8()?;
+    let precinct_sizes = if coding_style & 0x01 != 0 {
+        let count = usize::from(num_decomp) + 1;
+        if length < fixed + count {
+            return Err(Jp2Error::InvalidData(format!(
+                "{name} of {length} bytes cannot hold {count} precinct sizes"
+            )));
+        }
+        let sizes = reader.read_bytes(count)?;
+        budget.charge::<u8>(count as u64)?;
+        sizes.to_vec()
+    } else {
+        Vec::new()
+    };
+    reader.skip(length - fixed - precinct_sizes.len())?;
+    Ok(ComponentStyle {
         num_decomp,
         cblk_width_exp,
         cblk_height_exp,
@@ -264,34 +288,6 @@ pub(crate) fn read_cod_with_budget(
         transform,
         precinct_sizes,
     })
-}
-
-/// Write COD marker segment (marker code + length + payload).
-pub fn write_cod(writer: &mut VecWriter, cod: &CodMarker) {
-    writer.write_u16_be(COD);
-    writer.write_u16_be(12 + cod.precinct_sizes.len() as u16);
-    writer.write_u8(cod.coding_style);
-    writer.write_u8(cod.prog_order);
-    writer.write_u16_be(cod.num_layers);
-    writer.write_u8(cod.mct);
-    writer.write_u8(cod.num_decomp);
-    writer.write_u8(cod.cblk_width_exp);
-    writer.write_u8(cod.cblk_height_exp);
-    writer.write_u8(cod.cblk_style);
-    writer.write_u8(cod.transform);
-    for &size in &cod.precinct_sizes {
-        writer.write_u8(size);
-    }
-}
-
-fn read_precinct_sizes(
-    reader: &mut SliceReader,
-    count: usize,
-    budget: &mut Budget,
-) -> Result<Vec<u8>> {
-    let sizes = reader.read_bytes(count)?;
-    budget.charge::<u8>(count as u64)?;
-    Ok(sizes.to_vec())
 }
 
 fn read_component_index(reader: &mut SliceReader, num_comps: u16) -> Result<u16> {
@@ -334,33 +330,12 @@ pub(crate) fn read_coc_with_budget(
     }
     let comp = read_component_index(reader, num_comps)?;
     let coding_style = reader.read_u8()?;
-    let num_decomp = reader.read_u8()?;
-    let cblk_width_exp = reader.read_u8()?;
-    let cblk_height_exp = reader.read_u8()?;
-    let cblk_style = reader.read_u8()?;
-    let transform = reader.read_u8()?;
-    let precinct_sizes = if coding_style & 0x01 != 0 {
-        let count = usize::from(num_decomp) + 1;
-        if length < fixed + count {
-            return Err(Jp2Error::InvalidData(format!(
-                "COC of {length} bytes cannot hold {count} precinct sizes"
-            )));
-        }
-        read_precinct_sizes(reader, count, budget)?
-    } else {
-        Vec::new()
-    };
-    reader.skip(length - fixed - precinct_sizes.len())?;
+    let style = read_component_style(reader, "COC", coding_style, length, fixed, budget)?;
     Ok((
         comp,
         CocMarker {
             coding_style,
-            num_decomp,
-            cblk_width_exp,
-            cblk_height_exp,
-            cblk_style,
-            transform,
-            precinct_sizes,
+            style,
         },
     ))
 }

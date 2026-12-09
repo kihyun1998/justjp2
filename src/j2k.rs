@@ -294,8 +294,6 @@ fn tile_coding(
 ) -> Result<TileCoding> {
     let tile_cod = tile.and_then(|t| t.cod.as_ref());
     let cod = tile_cod.unwrap_or(&header.cod);
-    let tile_style = tile_cod.map(CodMarker::component_style);
-    let main_style = header.cod.component_style();
     let none = TileData::default();
     let tile = tile.unwrap_or(&none);
 
@@ -307,9 +305,10 @@ fn tile_coding(
             .per_component
             .coc
             .get(i)
-            .or(tile_style.as_ref())
-            .or(header.per_component.coc.get(i))
-            .unwrap_or(&main_style);
+            .map(|coc| &coc.style)
+            .or(tile_cod.map(|cod| &cod.style))
+            .or(header.per_component.coc.get(i).map(|coc| &coc.style))
+            .unwrap_or(&header.cod.style);
         let qcd = tile
             .per_component
             .qcc
@@ -325,10 +324,6 @@ fn tile_coding(
             .map_or(0, |rgn| rgn.shift);
         components.push(component_coding(style, qcd, shift, budget)?);
     }
-    let order = |code: u8, name: &str| {
-        ProgOrder::from_u8(code)
-            .ok_or_else(|| Jp2Error::InvalidData(format!("{name}: progression order {code}")))
-    };
     let poc = tile.poc.as_ref().or(header.poc.as_ref());
     let progressions = match poc {
         Some(poc) => {
@@ -336,7 +331,7 @@ fn tile_coding(
             let mut progressions = Vec::with_capacity(poc.changes.len());
             for change in &poc.changes {
                 progressions.push(Progression {
-                    order: order(change.order, "POC")?,
+                    order: progression_order(change.order, "POC")?,
                     layer_end: u32::from(change.layer_end),
                     res_start: u32::from(change.res_start),
                     res_end: u32::from(change.res_end),
@@ -348,7 +343,10 @@ fn tile_coding(
         }
         None => {
             budget.charge::<Progression>(1)?;
-            vec![Progression::whole(order(cod.prog_order, "COD")?)]
+            vec![Progression::whole(progression_order(
+                cod.prog_order,
+                "COD",
+            )?)]
         }
     };
     Ok(TileCoding {
@@ -363,21 +361,21 @@ fn tile_coding(
 }
 
 fn component_coding(
-    style: &CocMarker,
+    style: &ComponentStyle,
     qcd: &QcdMarker,
     roi_shift: u8,
     budget: &mut Budget,
 ) -> Result<ComponentCoding> {
     let num_decomp = u32::from(style.num_decomp);
     budget.charge::<(u32, u32)>(u64::from(num_decomp) + 1)?;
-    let precinct_exps = if style.coding_style & 0x01 != 0 {
+    let precinct_exps = if style.precinct_sizes.is_empty() {
+        vec![(DEFAULT_PRECINCT_EXP, DEFAULT_PRECINCT_EXP); num_decomp as usize + 1]
+    } else {
         style
             .precinct_sizes
             .iter()
             .map(|&b| (u32::from(b & 0x0F), u32::from(b >> 4)))
             .collect()
-    } else {
-        vec![(DEFAULT_PRECINCT_EXP, DEFAULT_PRECINCT_EXP); num_decomp as usize + 1]
     };
     check_quantization(style.transform, qcd)?;
     Ok(ComponentCoding {
@@ -707,12 +705,9 @@ fn check_main_header(header: &MainHeader) -> Result<()> {
 }
 
 fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
-    let wide = comps.len() >= 257;
     for change in &poc.changes {
         let invalid = |what: String| Err(Jp2Error::InvalidData(format!("POC: {what}")));
-        if change.order > 4 {
-            return invalid(format!("progression order {}", change.order));
-        }
+        let order = progression_order(change.order, "POC")?;
         if change.res_end <= change.res_start || change.res_end > 33 {
             return invalid(format!(
                 "resolution levels {} to {}",
@@ -722,14 +717,13 @@ fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
         if change.layer_end == 0 {
             return invalid("a change ending before layer 0".to_string());
         }
-        let comp_end_max = if wide { 16_384 } else { 256 };
-        if change.comp_end <= change.comp_start || change.comp_end > comp_end_max {
+        if change.comp_end <= change.comp_start || change.comp_end > 16_384 {
             return invalid(format!(
                 "components {} to {}",
                 change.comp_start, change.comp_end
             ));
         }
-        check_position_order(comps, change.order, "POC")?;
+        check_position_order(comps, order, "POC")?;
     }
     Ok(())
 }
@@ -747,24 +741,19 @@ fn check_rgn(rgn: &RgnMarker) -> Result<()> {
 }
 
 fn check_coding(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
-    check_cod(cod)?;
+    let order = check_cod(cod)?;
     check_colour_transform(comps, cod)?;
-    check_position_order(comps, cod.prog_order, "COD")
+    check_position_order(comps, order, "COD")
 }
 
-fn check_cod(cod: &CodMarker) -> Result<()> {
+fn check_cod(cod: &CodMarker) -> Result<ProgOrder> {
     if cod.coding_style & !0x07 != 0 {
         return Err(unsupported(format!(
             "COD: coding style 0x{:02X}",
             cod.coding_style
         )));
     }
-    if cod.prog_order > 4 {
-        return Err(Jp2Error::InvalidData(format!(
-            "COD: progression order {}",
-            cod.prog_order
-        )));
-    }
+    let order = progression_order(cod.prog_order, "COD")?;
     if cod.num_layers == 0 {
         return Err(Jp2Error::InvalidData("COD: zero layers".to_string()));
     }
@@ -774,7 +763,8 @@ fn check_cod(cod: &CodMarker) -> Result<()> {
             cod.mct
         )));
     }
-    check_component_style("COD", &cod.component_style())
+    check_component_style("COD", &cod.style)?;
+    Ok(order)
 }
 
 fn check_coc(coc: &CocMarker) -> Result<()> {
@@ -784,10 +774,10 @@ fn check_coc(coc: &CocMarker) -> Result<()> {
             coc.coding_style
         )));
     }
-    check_component_style("COC", coc)
+    check_component_style("COC", &coc.style)
 }
 
-fn check_component_style(name: &str, style: &CocMarker) -> Result<()> {
+fn check_component_style(name: &str, style: &ComponentStyle) -> Result<()> {
     if style.num_decomp > 32 {
         return Err(Jp2Error::InvalidData(format!(
             "{name}: {} decomposition levels",
@@ -841,15 +831,20 @@ fn check_quantization(transform: u8, qcd: &QcdMarker) -> Result<()> {
     )))
 }
 
-fn check_position_order(comps: &[SizComp], code: u8, name: &str) -> Result<()> {
-    let order = ProgOrder::from_u8(code);
+fn progression_order(code: u8, name: &str) -> Result<ProgOrder> {
+    ProgOrder::from_u8(code)
+        .ok_or_else(|| Jp2Error::InvalidData(format!("{name}: progression order {code}")))
+}
+
+fn check_position_order(comps: &[SizComp], order: ProgOrder, name: &str) -> Result<()> {
     let uneven = comps
         .iter()
         .position(|c| !c.dx.is_power_of_two() || !c.dy.is_power_of_two());
     match (order, uneven) {
-        (Some(ProgOrder::Rpcl | ProgOrder::Pcrl), Some(i)) => Err(Jp2Error::InvalidData(format!(
-            "{name}: progression order {code} with component {i} sub-sampled by a factor that is \
-             not a power of two"
+        (ProgOrder::Rpcl | ProgOrder::Pcrl, Some(i)) => Err(Jp2Error::InvalidData(format!(
+            "{name}: progression order {} with component {i} sub-sampled by a factor that is \
+             not a power of two",
+            order as u8
         ))),
         _ => Ok(()),
     }

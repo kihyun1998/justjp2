@@ -12,8 +12,12 @@ def segments(data):
         pos += 2 + length
 
 
+def first_segment(data, marker):
+    return [pos for found, pos in segments(data) if found == marker][0]
+
+
 def first_sot(data):
-    return [pos for marker, pos in segments(data) if marker == 0xFF90][0]
+    return first_segment(data, 0xFF90)
 
 
 def tile_part(tile, part, parts, header, body):

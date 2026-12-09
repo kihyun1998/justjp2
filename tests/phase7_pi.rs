@@ -1,7 +1,5 @@
 use justjp2::budget::Budget;
-use justjp2::pi::{
-    packet_count, packet_order, PacketIndex, PiComponent, PiResolution, Progression,
-};
+use justjp2::pi::{PacketIndex, PacketOrder, PiComponent, PiResolution, Progression};
 use justjp2::types::ProgOrder;
 
 fn res(x0: u32, y0: u32, pp: u32, across: u32, down: u32) -> PiResolution {
@@ -45,22 +43,16 @@ fn volumes(
     comps: &[PiComponent],
     x0: u32,
 ) -> Vec<(u32, u32, u32, u32)> {
-    let packets: Vec<_> = packet_order(
-        progressions,
-        layers,
-        x0,
-        0,
-        comps,
-        &mut Budget::new(u64::MAX),
-    )
-    .unwrap()
-    .into_iter()
-    .map(|p: PacketIndex| (p.layer, p.res, p.comp, p.precinct))
-    .collect();
-    assert_eq!(
-        packet_count(progressions, layers, comps, &mut Budget::new(u64::MAX)).unwrap(),
-        packets.len() as u64
-    );
+    let mut budget = Budget::new(u64::MAX);
+    let order = PacketOrder::new(progressions, layers, comps, &mut budget).unwrap();
+    let count = order.count();
+    let packets: Vec<_> = order
+        .list(x0, 0, &mut budget)
+        .unwrap()
+        .into_iter()
+        .map(|p: PacketIndex| (p.layer, p.res, p.comp, p.precinct))
+        .collect();
+    assert_eq!(count, packets.len() as u64);
     packets
 }
 

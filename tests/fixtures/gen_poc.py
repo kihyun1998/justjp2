@@ -1,7 +1,7 @@
 import struct
 import sys
 
-from gen_tile_override import first_sot, segments, tile_part, tile_parts
+from gen_tile_override import first_segment, first_sot, tile_part, tile_parts
 
 POC = 0xFF5F
 COD = 0xFF52
@@ -87,7 +87,7 @@ def reorder(src, dst, layers, resolutions, components, parts):
         lrcp[(l, r, c)] = packet
 
     header = bytearray(data[:sot])
-    cod = [pos for marker, pos in segments(data) if marker == COD][0]
+    cod = first_segment(data, COD)
     assert header[cod + 4] & 0x02
     header[cod + 4] &= ~0x02
 

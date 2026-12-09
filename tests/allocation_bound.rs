@@ -224,12 +224,14 @@ fn codestream_marked(shape: Shape, main: &[u8], tile_part: &[u8], body: &[u8]) -
             prog_order: 0,
             num_layers: layers,
             mct: 0,
-            num_decomp,
-            cblk_width_exp: cblk_exp,
-            cblk_height_exp: cblk_exp,
-            cblk_style: 0,
-            transform: u8::from(reversible),
-            precinct_sizes,
+            style: ComponentStyle {
+                num_decomp,
+                cblk_width_exp: cblk_exp,
+                cblk_height_exp: cblk_exp,
+                cblk_style: 0,
+                transform: u8::from(reversible),
+                precinct_sizes,
+            },
         },
     );
     write_qcd(
@@ -309,12 +311,14 @@ fn precinct_counts_past_u64(comps: u16) -> Vec<u8> {
             prog_order: 0,
             num_layers: 1,
             mct: 0,
-            num_decomp,
-            cblk_width_exp: 0,
-            cblk_height_exp: 0,
-            cblk_style: 0,
-            transform: 1,
-            precinct_sizes: vec![0x11; usize::from(num_decomp) + 1],
+            style: ComponentStyle {
+                num_decomp,
+                cblk_width_exp: 0,
+                cblk_height_exp: 0,
+                cblk_style: 0,
+                transform: 1,
+                precinct_sizes: vec![0x11; usize::from(num_decomp) + 1],
+            },
         },
     );
     write_qcd(
@@ -361,7 +365,7 @@ fn header_bytes(codestream: &[u8]) -> u64 {
     let header = j2k::j2k_read_header(codestream).unwrap();
     assert!(header.qcc.is_empty() && header.coc.is_empty() && header.poc.is_none());
     (header.siz.comps.len() * size_of::<SizComp>()
-        + header.cod.precinct_sizes.len()
+        + header.cod.style.precinct_sizes.len()
         + header.qcd.stepsizes.len() * size_of::<u16>()) as u64
 }
 
@@ -514,8 +518,12 @@ fn the_palette_and_the_channels_it_makes_are_counted() {
     });
     let samples = 29 * 23;
     let channels = 3 * (std::mem::size_of::<justjp2::Component>() as u64 + 4 * samples);
+    let last_use_of_its_component = std::mem::size_of::<usize>() as u64;
     assert!(header > 3 * 1024, "{header} bytes read for the palette");
-    assert_eq!(counted_jp2(&data), index + header as u64 + channels);
+    assert_eq!(
+        counted_jp2(&data),
+        index + header as u64 + channels + last_use_of_its_component
+    );
 }
 
 fn sub_box(kind: &[u8; 4], content: &[u8]) -> Vec<u8> {
@@ -530,14 +538,55 @@ fn one_pixel_jp2(boxes: &[Vec<u8>]) -> Vec<u8> {
 }
 
 fn one_pixel_jp2_coloured(colr: &[u8], boxes: &[Vec<u8>]) -> Vec<u8> {
+    jp2_of(colr, boxes, &codestream(1, 4, vec![], true))
+}
+
+fn jp2_of(colr: &[u8], boxes: &[Vec<u8>], codestream: &[u8]) -> Vec<u8> {
     let mut jp2h = sub_box(b"ihdr", &[0, 0, 0, 1, 0, 0, 0, 1, 0, 1, 7, 7, 0, 0]);
     jp2h.extend(sub_box(b"colr", colr));
     jp2h.extend(boxes.concat());
     let mut data = sub_box(b"jP  ", &[0x0D, 0x0A, 0x87, 0x0A]);
     data.extend(sub_box(b"ftyp", b"jp2 \0\0\0\0jp2 "));
     data.extend(sub_box(b"jp2h", &jp2h));
-    data.extend(sub_box(b"jp2c", &codestream(1, 4, vec![], true)));
+    data.extend(sub_box(b"jp2c", codestream));
     data
+}
+
+#[test]
+fn a_channel_that_uses_its_component_last_takes_its_samples_uncounted() {
+    let codestream = codestream(64, 4, vec![], true);
+    let index = counted(&codestream, 0);
+    let palette = sub_box(b"pclr", &[0, 1, 1, 7, 0]);
+    let records = 2 * std::mem::size_of::<justjp2::Component>() + std::mem::size_of::<usize>();
+    let samples = 4 * 64 * 64;
+    let expected = justjp2::decode(&codestream).unwrap().components[0]
+        .data
+        .clone();
+    for (cmap, direct, copies) in [
+        ([0, 0, 1, 0, 0, 0, 0, 0], 1, 1),
+        ([0, 0, 0, 0, 0, 0, 1, 0], 0, 2),
+    ] {
+        let data = jp2_of(
+            &[1, 0, 0, 0, 0, 0, 17],
+            &[palette.clone(), sub_box(b"cmap", &cmap)],
+            &codestream,
+        );
+        let (_, header) = allocated_while(|| {
+            jp2::jp2_read(&data).unwrap();
+        });
+        assert_eq!(
+            counted_jp2(&data),
+            index + (header + records + copies * samples) as u64,
+            "cmap {cmap:?}"
+        );
+        let image = justjp2::decode(&data).unwrap();
+        assert_eq!(image.components[direct].data, expected, "cmap {cmap:?}");
+        assert_eq!(
+            image.components[1 - direct].data,
+            vec![0; 64 * 64],
+            "cmap {cmap:?}"
+        );
+    }
 }
 
 fn assert_held_at_the_size_counted(data: &[u8]) -> justjp2::Image {
@@ -751,12 +800,14 @@ fn many_components(comps: u16, tiles: u32) -> Vec<u8> {
             prog_order: 4,
             num_layers: 1,
             mct: 0,
-            num_decomp,
-            cblk_width_exp: 4,
-            cblk_height_exp: 4,
-            cblk_style: 0,
-            transform: 1,
-            precinct_sizes: Vec::new(),
+            style: ComponentStyle {
+                num_decomp,
+                cblk_width_exp: 4,
+                cblk_height_exp: 4,
+                cblk_style: 0,
+                transform: 1,
+                precinct_sizes: Vec::new(),
+            },
         },
     );
     write_qcd(
@@ -843,12 +894,14 @@ fn qcc_in_every_tile(tiles: u32) -> Vec<u8> {
             prog_order: 0,
             num_layers: 1,
             mct: 0,
-            num_decomp: 0,
-            cblk_width_exp: 4,
-            cblk_height_exp: 4,
-            cblk_style: 0,
-            transform: 1,
-            precinct_sizes: Vec::new(),
+            style: ComponentStyle {
+                num_decomp: 0,
+                cblk_width_exp: 4,
+                cblk_height_exp: 4,
+                cblk_style: 0,
+                transform: 1,
+                precinct_sizes: Vec::new(),
+            },
         },
     );
     write_qcd(

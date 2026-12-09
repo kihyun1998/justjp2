@@ -84,7 +84,9 @@ code-block records and the two tag trees of each of its sub-bands; each
 code-block's codeword segment lengths, which the packet headers give; each
 tile's list of packets in progression order; the block decoder's workspace,
 kept for the whole decode and reallocated only when a code-block does not fit
-it; and, for a JP2 file, each channel its palette and component mapping make.
+it; and, for a JP2 file, each channel its palette and component mapping make,
+but for a component's last direct use, which takes the component's samples
+rather than a copy.
 Counted too is what the decoder builds or copies from the input: each marker
 segment it keeps and the lists that hold them; each tile's packet data and
 packed packet headers, and each code-block's coded bytes, counted at their
@@ -118,13 +120,13 @@ code-blocks, fewer where precincts cut code-blocks small. Measured with
   1.07 × 10^9 samples;
 - irreversible, with a precinct, and so a code-block, per sample: 365 bytes
   per sample, so the default takes about 2.4 × 10^7 samples of such a stream;
-- the reference fixtures count 13.7 to 81.3 bytes per sample; at its peak
+- the reference fixtures count 13.6 to 78.9 bytes per sample; at its peak
   each holds no more than it counts, and over the whole decode it allocates
   less than 16 KiB more, beside its uncounted copies of input bytes (the
-  most: 5 049 bytes from 5 867 bytes of input), freed before the peak;
-- a 4 194 304 × 1 stream with one transform level peaks at 108 681 127
-  bytes against 108 684 463 counted (reversible), and at 142 235 611 bytes
-  against 159 016 163 counted (irreversible);
+  most: 5 043 bytes from 5 867 bytes of input), freed before the peak;
+- a 4 194 304 × 1 stream with one transform level peaks at 108 681 111
+  bytes against 108 684 279 counted (reversible), and at 142 235 595 bytes
+  against 159 015 979 counted (irreversible);
 - a 2048 × 2048 stream with 4×4 code-blocks and no transform levels
   allocates within 16 bytes of its count, and peaks at 60.8 MB against
   60.8 MB counted (reversible) and 94.4 MB against 111.2 MB (irreversible);

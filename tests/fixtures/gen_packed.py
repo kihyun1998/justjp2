@@ -1,7 +1,7 @@
 import struct
 import sys
 
-from gen_tile_override import first_sot, segments, tile_part, tile_parts
+from gen_tile_override import first_segment, first_sot, tile_part, tile_parts
 
 SOT = 0xFF90
 COD = 0xFF52
@@ -11,7 +11,6 @@ SOP = b"\xff\x91\x00\x04"
 EPH = b"\xff\x92"
 SOD = b"\xff\x93"
 EOC = b"\xff\xd9"
-SOT_PROBE = struct.pack(">HH", SOT, 10)
 
 
 def header_markers(part):
@@ -42,11 +41,12 @@ def read(src):
         markers, body = header_markers(part)
         parts.append((tile, markers, body))
     assert sot + sum(12 + sum(map(len, m)) + 2 + len(b) for _, m, b in parts) + 2 == len(data)
-    return bytearray(data[:sot]), parts
+    return data, sot, parts
 
 
-def without_markers(main):
-    cod = [pos for marker, pos in segments(bytes(main) + SOT_PROBE) if marker == COD][0]
+def without_markers(data, sot):
+    main = bytearray(data[:sot])
+    cod = first_segment(data, COD)
     assert main[cod + 4] & 0x06 == 0x06
     main[cod + 4] &= ~0x06
     return main
@@ -58,8 +58,8 @@ def marker_segment(code, index, payload):
 
 
 def ppm(src, dst, interleave):
-    main, parts = read(src)
-    main = without_markers(main)
+    data, sot, parts = read(src)
+    main = without_markers(data, sot)
     counts = {}
     for tile, _, _ in parts:
         counts[tile] = counts.get(tile, 0) + 1
@@ -95,9 +95,8 @@ def ppm(src, dst, interleave):
 
 
 def ppt(src, dst, tiles, split, bare):
-    main, parts = read(src)
-    if bare:
-        main = without_markers(main)
+    data, sot, parts = read(src)
+    main = without_markers(data, sot) if bare else bytearray(data[:sot])
     by_tile = {}
     for tile, markers, body in parts:
         by_tile.setdefault(tile, []).append((markers, body))

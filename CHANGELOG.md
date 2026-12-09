@@ -112,16 +112,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `tcd::decode_tile` takes a `tcd::TilePackets`, the tile's body and its
   packed packet headers if any, in place of the body;
   `t2::read_packed_packet` and `marker::read_packed_headers` are added.
-- `pi::packet_order` takes the tile's progression order volumes
-  (`pi::Progression`) in place of one order; `pi::packet_count` counts the
-  packets it would give.
+- **Breaking:** `pi::packet_order` is replaced by `pi::PacketOrder`.
+  `PacketOrder::new` takes the tile's progression order volumes
+  (`pi::Progression`) in place of one order and counts their packets,
+  `PacketOrder::count` gives the count, and `PacketOrder::list` takes the
+  tile's origin and lists the packets, the next layer of each resolution
+  charged once for both.
 - `j2k::J2kHeader` keeps the main header's POC (`poc`), and
   `marker::read_poc`, `marker::PocMarker` and `marker::PocChange` are added.
 - `j2k::J2kHeader` keeps the main header's COC and RGN markers (`coc`,
   `rgn`), unchecked as its COD is, so `j2k::j2k_read_header` returns a COC or
   RGN that `decode` refuses; `marker::read_coc`, `marker::read_rgn`,
-  `marker::CocMarker`, `marker::RgnMarker` and
-  `marker::CodMarker::component_style` are added.
+  `marker::CocMarker`, `marker::RgnMarker` and `marker::ComponentStyle`
+  are added.
+- **Breaking:** `marker::CodMarker` keeps SPcod in a
+  `marker::ComponentStyle` (`style`), the type `marker::CocMarker` keeps
+  SPcoc in beside Scoc: `num_decomp`, `cblk_width_exp`, `cblk_height_exp`,
+  `cblk_style`, `transform` and `precinct_sizes` are read and written
+  through `style`.
 - A packet header may give a code-block up to 292 zero bit-planes, the
   largest Mb of 37 plus the largest ROI shift of 255, instead of 37; the
   sub-band's own Mb + s is checked after.
@@ -162,6 +170,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tile's body and its block's, and four when one more byte comes in a
   second layer. `Jp2Error::LimitExceeded` for an image now includes the
   header's bytes counted before it.
+- A decode counts less against the limit: each resolution's precinct counts
+  are held and counted once rather than twice, and the next layer of each
+  resolution once rather than three times; a channel that uses a component
+  directly takes the component's samples where no later channel uses it,
+  rather than a copy; and the channel definition's swaps no longer keep the
+  order and place of each channel. The reference fixtures count 124 to
+  8 784 bytes less, and a stream of 1 024 components, 33 resolutions and
+  16 tiles 144 MB where it counted 177 MB; a palette and component mapping
+  count one `usize` more for each codestream component.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two
