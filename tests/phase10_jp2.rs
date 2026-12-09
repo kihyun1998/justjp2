@@ -724,3 +724,30 @@ fn a_region_keeps_the_colour_space_and_channel_types() {
     };
     assert_eq!(types(&region), types(&full));
 }
+
+#[test]
+fn two_channels_holding_one_type_and_association_name_the_lowest_pair() {
+    let four: [fn(u32) -> u8; 4] = [
+        |j| j as u8,
+        |j| (255 - j) as u8,
+        |j| (j / 2) as u8,
+        |j| (j / 3) as u8,
+    ];
+    for descriptions in [
+        [(0, 1, 1), (1, 1, 1), (2, 0, 1), (3, 0, 1)],
+        [(3, 0, 1), (2, 0, 1), (1, 1, 1), (0, 1, 1)],
+    ] {
+        let header = [
+            colr_enum(16),
+            byte_palette(&four),
+            cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2), (0, 1, 3)]),
+            cdef(&descriptions),
+        ];
+        match justjp2::decode(&jp2(&header)) {
+            Err(justjp2::Jp2Error::InvalidData(msg)) => {
+                assert!(msg.contains("channels 0 and 1"), "{descriptions:?}: {msg}")
+            }
+            other => panic!("{descriptions:?}: expected InvalidData, got {other:?}"),
+        }
+    }
+}

@@ -159,25 +159,35 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// [`decode`], failing with `Jp2Error::LimitExceeded` before an allocation
 /// that would bring the bytes counted for the decode past `limit`.
 ///
-/// Counted is every buffer whose size the headers set, through the image,
-/// tile, component, resolution, precinct and code-block counts and sizes
-/// they declare: the image's sample buffers; the list of tiles; each
-/// tile's components; each tile-component's sample buffers, the wavelet
-/// transform's working buffers, its coding parameters with its precinct
-/// sizes, its quantization step sizes and its records of resolutions and
-/// sub-bands; each precinct's records, and the code-block
-/// records and the two tag trees of each of its sub-bands; each code-block's
-/// codeword segment lengths, which the packet headers give; each tile's list
-/// of packets in progression order; and the block decoder's workspace, kept
-/// for the whole decode and reallocated only when a code-block does not fit
-/// it; and, for a JP2 file, each channel its palette and component mapping
-/// make. Each is counted when it is allocated and not given back when it is
-/// freed, so the counted part of what a decode holds at once never exceeds
-/// the count.
+/// Counted is every buffer whose size the headers set, through the
+/// image, tile, component, resolution, precinct and code-block counts
+/// and sizes they declare: the image's sample buffers; the list of
+/// tiles; each tile's components; each tile-component's sample buffers,
+/// the wavelet transform's working buffers, its coding parameters with
+/// its precinct sizes, its quantization step sizes and its records of
+/// resolutions and sub-bands; each precinct's records, and the
+/// code-block records and the two tag trees of each of its sub-bands;
+/// each code-block's codeword segment lengths, which the packet headers
+/// give; each tile's list of packets in progression order; the block
+/// decoder's workspace, kept for the whole decode and reallocated only
+/// when a code-block does not fit it; and, for a JP2 file, each channel
+/// its palette and component mapping make. Counted too is what the
+/// decoder builds or copies from `data`: each marker segment it keeps
+/// and the lists that hold them; each tile's packet data and packed
+/// packet headers, and each code-block's coded bytes, counted at their
+/// whole new capacity each time they grow; and, for a JP2 file, its
+/// palette, component mapping and channel definitions, and the lists
+/// that apply the channel definition. Each is counted when it is
+/// allocated and not given back when it is freed, as the limit of
+/// [`justbig2`](https://github.com/kihyun1998/justbig2) is, so what a
+/// decode holds at once never exceeds the count by more than the
+/// uncounted part.
 ///
-/// Not counted: `data` itself; what the decoder copies or reads from it,
-/// which grows with its length (each tile's packet data, each code-block's
-/// coded bytes, the marker segments).
+/// Not counted: `data` itself, and three copies of it, each made once at
+/// its exact size, one byte for each byte of `data` it takes: the packet
+/// headers of PPM marker segments, joined; a JP2 file's ICC profile,
+/// which the image returns; and the copy of a codeword segment the block
+/// decoder makes, held while its code-block decodes.
 pub fn decode_with_limit(data: &[u8], limit: u64) -> Result<Image> {
     decode_with_reduce_and_limit(data, 0, limit)
 }

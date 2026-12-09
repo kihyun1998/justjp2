@@ -4,8 +4,6 @@
 //! and applies the JP2 header's palette, component mapping and channel
 //! definition (ITU-T T.800 I.5.3.4 to I.5.3.6) to the decoded image.
 
-use std::collections::HashMap;
-
 use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
 use crate::j2k;
@@ -36,7 +34,7 @@ pub fn jp2_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// # Errors
 /// As [`jp2_decode_with_reduce`], with `LimitExceeded` at `budget`'s limit.
 pub fn jp2_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> Result<Image> {
-    let file = jp2_read(data)?;
+    let file = read_file(data, budget)?;
     let image = j2k::j2k_decode_with_budget(file.codestream, reduce, budget)?;
     file.apply(image, budget)
 }
@@ -90,6 +88,10 @@ struct ChannelDescription {
 /// `UnsupportedFeature` for a palette column deeper than the 30 bits a
 /// codestream component may have here.
 pub fn jp2_read(data: &[u8]) -> Result<Jp2File<'_>> {
+    read_file(data, &mut Budget::new(u64::MAX))
+}
+
+fn read_file<'a>(data: &'a [u8], budget: &mut Budget) -> Result<Jp2File<'a>> {
     let mut reader = SliceReader::new(data);
 
     let jp_header = read_box_header(&mut reader)?;
@@ -128,7 +130,7 @@ pub fn jp2_read(data: &[u8]) -> Result<Jp2File<'_>> {
         let content_len = box_content_len(&header, reader.remaining())?;
         let content = reader.read_bytes(content_len)?;
         match header.box_type {
-            JP2_JP2H => read_jp2h(content, &mut file)?,
+            JP2_JP2H => read_jp2h(content, &mut file, budget)?,
             JP2_JP2C => {
                 file.codestream = content;
                 return Ok(file);
@@ -141,7 +143,7 @@ pub fn jp2_read(data: &[u8]) -> Result<Jp2File<'_>> {
     ))
 }
 
-fn read_jp2h(content: &[u8], file: &mut Jp2File) -> Result<()> {
+fn read_jp2h(content: &[u8], file: &mut Jp2File, budget: &mut Budget) -> Result<()> {
     let mut reader = SliceReader::new(content);
     while reader.remaining() >= 8 {
         let header = read_box_header(&mut reader)?;
@@ -152,9 +154,9 @@ fn read_jp2h(content: &[u8], file: &mut Jp2File) -> Result<()> {
                 read_ihdr(&mut SliceReader::new(body))?;
             }
             JP2_COLR if file.color.is_none() => file.color = read_colr(body)?,
-            JP2_PCLR => set_once(&mut file.palette, read_palette(body)?, "pclr")?,
-            JP2_CMAP => set_once(&mut file.mapping, read_mapping(body)?, "cmap")?,
-            JP2_CDEF => set_once(&mut file.channels, read_channels(body)?, "cdef")?,
+            JP2_PCLR => set_once(&mut file.palette, read_palette(body, budget)?, "pclr")?,
+            JP2_CMAP => set_once(&mut file.mapping, read_mapping(body, budget)?, "cmap")?,
+            JP2_CDEF => set_once(&mut file.channels, read_channels(body, budget)?, "cdef")?,
             _ => {}
         }
     }
@@ -190,7 +192,7 @@ fn set_once<T>(slot: &mut Option<T>, value: T, name: &str) -> Result<()> {
     Ok(())
 }
 
-fn read_palette(body: &[u8]) -> Result<Palette> {
+fn read_palette(body: &[u8], budget: &mut Budget) -> Result<Palette> {
     let [e0, e1, count, rest @ ..] = body else {
         return Err(invalid("pclr: shorter than NE and NPC"));
     };
@@ -205,6 +207,7 @@ fn read_palette(body: &[u8]) -> Result<Palette> {
     let (depths, table) = rest
         .split_at_checked(count)
         .ok_or_else(|| invalid("pclr: shorter than its column depths"))?;
+    budget.charge::<PaletteColumn>(count as u64)?;
     let mut columns = Vec::with_capacity(count);
     for (i, &b) in depths.iter().enumerate() {
         let precision = u32::from(b & 0x7F) + 1;
@@ -219,6 +222,7 @@ fn read_palette(body: &[u8]) -> Result<Palette> {
             signed: b & 0x80 != 0,
         });
     }
+    budget.charge::<usize>(count as u64)?;
     let widths: Vec<usize> = columns
         .iter()
         .map(|c| c.precision.div_ceil(8) as usize)
@@ -230,6 +234,7 @@ fn read_palette(body: &[u8]) -> Result<Palette> {
             table.len()
         )));
     }
+    budget.charge::<i32>((entries * count) as u64)?;
     let mut values = Vec::with_capacity(entries * count);
     let mut at = 0;
     for _ in 0..entries {
@@ -254,13 +259,14 @@ fn read_palette(body: &[u8]) -> Result<Palette> {
     })
 }
 
-fn read_mapping(body: &[u8]) -> Result<Vec<ChannelMapping>> {
+fn read_mapping(body: &[u8], budget: &mut Budget) -> Result<Vec<ChannelMapping>> {
     if body.is_empty() || body.len() % 4 != 0 {
         return Err(invalid(format!(
             "cmap: {} bytes, not a whole number of 4-byte channels",
             body.len()
         )));
     }
+    budget.charge::<ChannelMapping>((body.len() / 4) as u64)?;
     let mut mapping = Vec::with_capacity(body.len() / 4);
     for (i, e) in body.chunks_exact(4).enumerate() {
         let component = u16::from_be_bytes([e[0], e[1]]);
@@ -283,7 +289,7 @@ fn read_mapping(body: &[u8]) -> Result<Vec<ChannelMapping>> {
     Ok(mapping)
 }
 
-fn read_channels(body: &[u8]) -> Result<Vec<ChannelDescription>> {
+fn read_channels(body: &[u8], budget: &mut Budget) -> Result<Vec<ChannelDescription>> {
     let [n0, n1, rest @ ..] = body else {
         return Err(invalid("cdef: shorter than N"));
     };
@@ -294,6 +300,7 @@ fn read_channels(body: &[u8]) -> Result<Vec<ChannelDescription>> {
             rest.len()
         )));
     }
+    budget.charge::<ChannelDescription>(n as u64)?;
     let mut descriptions = Vec::with_capacity(n);
     for d in rest.chunks_exact(6).take(n) {
         let field = |i: usize| u16::from_be_bytes([d[i], d[i + 1]]);
@@ -321,9 +328,10 @@ impl<'a> Jp2File<'a> {
 
     /// Apply the JP2 header to `image`, the decoded codestream: map its
     /// components through the palette into channels, make each channel a
-    /// colour channel, apply the channel definition, and set the colour
-    /// specification. Each channel the mapping makes is charged to `budget`
-    /// before it is allocated.
+    /// colour channel, apply the channel definition, and move the colour
+    /// specification into it, an ICC profile without a copy. What the
+    /// mapping and the channel definition make is charged to `budget` before
+    /// it is allocated.
     ///
     /// The channel definition gives each channel its type, and moves each
     /// colour channel to the index of its colour, less one, by the swaps
@@ -338,7 +346,7 @@ impl<'a> Jp2File<'a> {
     /// association other than 65 535 (T.800 I.5.3.6); `UnsupportedFeature`
     /// for a channel described with two types, which a `Component` cannot
     /// hold; `LimitExceeded` at `budget`'s limit.
-    pub fn apply(&self, mut image: Image, budget: &mut Budget) -> Result<Image> {
+    pub fn apply(self, mut image: Image, budget: &mut Budget) -> Result<Image> {
         if let (Some(palette), Some(mapping)) = (&self.palette, &self.mapping) {
             image.components = map_channels(&image.components, palette, mapping, budget)?;
         }
@@ -346,9 +354,9 @@ impl<'a> Jp2File<'a> {
             component.channel_type = ChannelType::Color;
         }
         if let Some(descriptions) = &self.channels {
-            image.components = define_channels(image.components, descriptions)?;
+            image.components = define_channels(image.components, descriptions, budget)?;
         }
-        image.color = self.color.clone();
+        image.color = self.color;
         Ok(image)
     }
 }
@@ -404,15 +412,15 @@ fn map_channels(
 fn define_channels(
     mut components: Vec<Component>,
     descriptions: &[ChannelDescription],
+    budget: &mut Budget,
 ) -> Result<Vec<Component>> {
     let n = components.len();
     let colour = |d: &ChannelDescription| match d.association {
         0 | 65535 => None,
         a => Some(usize::from(a) - 1),
     };
+    budget.charge::<Option<ChannelType>>(n as u64)?;
     let mut types: Vec<Option<ChannelType>> = vec![None; n];
-    let mut holders: HashMap<(ChannelType, u16), usize> =
-        HashMap::with_capacity(descriptions.len());
     for d in descriptions {
         let channel = usize::from(d.channel);
         if channel >= n {
@@ -430,17 +438,24 @@ fn define_channels(
             }
             _ => types[channel] = Some(d.channel_type),
         }
+    }
+    budget.charge::<(ChannelType, u16, u16)>(descriptions.len() as u64)?;
+    let mut holders: Vec<(ChannelType, u16, u16)> = Vec::with_capacity(descriptions.len());
+    for d in descriptions {
         if d.channel_type != ChannelType::Unspecified && d.association != 65535 {
-            let holder = *holders
-                .entry((d.channel_type, d.association))
-                .or_insert(channel);
-            if holder != channel {
-                return Err(invalid(format!(
-                    "cdef: channels {holder} and {channel} both {:?} for association {}",
-                    d.channel_type, d.association
-                )));
-            }
+            holders.push((d.channel_type, d.association, d.channel));
         }
+    }
+    holders.sort_unstable_by_key(|&(t, a, channel)| (t as u8, a, channel));
+    if let Some(pair) = holders
+        .windows(2)
+        .filter(|p| (p[0].0, p[0].1) == (p[1].0, p[1].1) && p[0].2 != p[1].2)
+        .min_by_key(|p| (p[0].2, p[1].2))
+    {
+        return Err(invalid(format!(
+            "cdef: channels {} and {} both {:?} for association {}",
+            pair[0].2, pair[1].2, pair[0].0, pair[0].1
+        )));
     }
     if let Some(channel) = types.iter().position(Option::is_none) {
         return Err(invalid(format!(
@@ -453,7 +468,9 @@ fn define_channels(
         }
     }
 
+    budget.charge::<usize>(n as u64)?;
     let mut order: Vec<usize> = (0..n).collect();
+    budget.charge::<usize>(descriptions.len() as u64)?;
     let mut at: Vec<usize> = descriptions
         .iter()
         .map(|d| usize::from(d.channel))
@@ -473,6 +490,7 @@ fn define_channels(
             }
         }
     }
+    budget.charge::<usize>(n as u64)?;
     let mut rank = vec![0; n];
     for (position, &channel) in order.iter().enumerate() {
         rank[channel] = position;

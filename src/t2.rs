@@ -16,7 +16,7 @@
 //! segment, from the tile data.
 
 use crate::bio::BioReader;
-use crate::budget::Budget;
+use crate::budget::{grow, Budget};
 use crate::error::{Jp2Error, Result};
 use crate::marker::{EPH, SOP};
 use crate::t1::CblkStyle;
@@ -118,8 +118,8 @@ impl Default for PacketSyntax {
 /// carries to `bands`: the precinct's sub-bands in packet order (LL alone at
 /// resolution 0; HL, LH, HH above it).
 ///
-/// The segment lengths it adds are charged to `budget` as their storage
-/// grows; the bytes it adds are not, since each is a byte of `data`.
+/// The segment lengths and the bytes it adds to each code-block are charged
+/// to `budget` as their storage grows, each growth at its whole new capacity.
 ///
 /// Returns the number of bytes the packet takes.
 ///
@@ -127,7 +127,7 @@ impl Default for PacketSyntax {
 /// `OutOfBounds` when the header runs past `data`; `InvalidData` when a body
 /// does, when a required EPH marker is missing, or when a header field is
 /// outside what T.800 allows; `LimitExceeded` when `budget` cannot take the
-/// segment lengths.
+/// segment lengths or the bytes.
 pub fn read_packet(
     data: &[u8],
     layer: u32,
@@ -137,7 +137,7 @@ pub fn read_packet(
 ) -> Result<usize> {
     let start = skip_sop(data, syntax)?;
     let header_len = read_header(&data[start..], layer, bands, syntax, budget)?;
-    read_bodies(data, start + header_len, bands)
+    read_bodies(data, start + header_len, bands, budget)
 }
 
 /// Read one packet of layer `layer` whose header was moved out of the tile
@@ -153,7 +153,7 @@ pub fn read_packet(
 /// `OutOfBounds` when the header runs past `headers`; `InvalidData` when a
 /// body runs past `body`, when a required EPH marker is missing, or when a
 /// header field is outside what T.800 allows; `LimitExceeded` when `budget`
-/// cannot take the segment lengths.
+/// cannot take the segment lengths or the bytes.
 pub fn read_packed_packet(
     headers: &[u8],
     body: &[u8],
@@ -164,7 +164,7 @@ pub fn read_packed_packet(
 ) -> Result<(usize, usize)> {
     let header_len = read_header(headers, layer, bands, syntax, budget)?;
     let start = skip_sop(body, syntax)?;
-    let end = read_bodies(body, start, bands)?;
+    let end = read_bodies(body, start, bands, budget)?;
     Ok((header_len, end))
 }
 
@@ -229,7 +229,7 @@ fn read_header(
                         && !style.terminates_after(first - 1)
                         && !block.segments.is_empty();
                     let pieces = (first..end).filter(|&pass| ends_piece(pass)).count();
-                    grow_segments(&mut block.segments, pieces - usize::from(open), budget)?;
+                    grow(&mut block.segments, pieces - usize::from(open), budget)?;
                     let mut segment_start = first;
                     for pass in (first..end).filter(|&pass| ends_piece(pass)) {
                         let count = pass + 1 - segment_start;
@@ -267,18 +267,12 @@ fn read_header(
     Ok(pos)
 }
 
-fn grow_segments(segments: &mut Vec<usize>, more: usize, budget: &mut Budget) -> Result<()> {
-    let needed = segments.len().saturating_add(more);
-    if needed <= segments.capacity() {
-        return Ok(());
-    }
-    let capacity = needed.max(segments.capacity().saturating_mul(2));
-    budget.charge::<usize>(capacity as u64)?;
-    segments.reserve_exact(capacity - segments.len());
-    Ok(())
-}
-
-fn read_bodies(data: &[u8], mut pos: usize, bands: &mut [PrecinctBand]) -> Result<usize> {
+fn read_bodies(
+    data: &[u8],
+    mut pos: usize,
+    bands: &mut [PrecinctBand],
+    budget: &mut Budget,
+) -> Result<usize> {
     for block in bands.iter_mut().flat_map(|band| &mut band.blocks) {
         let length = std::mem::take(&mut block.body_len);
         if length == 0 {
@@ -292,6 +286,7 @@ fn read_bodies(data: &[u8], mut pos: usize, bands: &mut [PrecinctBand]) -> Resul
                     "code-block contribution of {length} bytes runs past the tile data"
                 ))
             })?;
+        grow(&mut block.data, length, budget)?;
         block.data.extend_from_slice(&data[pos..end]);
         pos = end;
     }

@@ -32,4 +32,4 @@ Read from the source and its tests; not compared with T.800 or OpenJPEG in this 
 
 ## Known holes / open
 - Whether the table, the flush and the termination produce the bytes a standard decoder expects is unverified; the first evidence either way would be a known-answer test.
-- `MqcDecoder::new` copies its input (the roadmap's signature takes a slice); one allocation per code-block, or per pass under `TERMALL`.
+- `MqcDecoder::new` copies its input (the roadmap's signature takes a slice); one allocation per code-block, or per pass under `TERMALL`. The decode's limit leaves this copy uncounted, as a copy made once at its exact size, one byte per input byte, held while its code-block decodes (maintainer, check-it's question on #17, 2026-12-09; [allocation-limit](allocation-limit.md)).

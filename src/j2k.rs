@@ -24,7 +24,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::budget::Budget;
+use crate::budget::{grow, Budget};
 use crate::error::{Jp2Error, Result};
 use crate::marker::*;
 use crate::pi::Progression;
@@ -88,14 +88,9 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// As [`j2k_decode_with_reduce`], with `LimitExceeded` at `budget`'s limit.
 pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> Result<Image> {
     let mut reader = SliceReader::new(data);
-    let MainHeader {
-        header,
-        others,
-        ppm,
-        stop,
-    } = read_main_header(&mut reader)?;
-    check_main_header(&header, &others)?;
-    if stop != SOT {
+    let header = read_main_header(&mut reader, budget)?;
+    check_main_header(&header)?;
+    if header.stop != SOT {
         return Err(Jp2Error::InvalidData(
             "codestream has no tile-part".to_string(),
         ));
@@ -114,7 +109,11 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
     let origins: Vec<Rect> = siz.comps.iter().map(origin).collect();
 
     let (across, down) = tile_grid(siz);
-    let ppm = ppm.as_ref().map(ppm_series).transpose()?;
+    let ppm = if header.ppm.is_empty() {
+        None
+    } else {
+        Some(ppm_series(&header.ppm, budget)?)
+    };
     let tiles = read_tile_parts(
         data,
         &mut reader,
@@ -154,9 +153,7 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
         let own = tile.cod.is_some()
             || tile.poc.is_some()
             || tile.qcd.is_some()
-            || !tile.qcc.is_empty()
-            || !tile.coc.is_empty()
-            || !tile.rgn.is_empty();
+            || !tile.per_component.is_empty();
         let tile_own;
         let coding = if own {
             tile_own = tile_coding(&header, Some(tile), budget)?;
@@ -234,7 +231,16 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
 /// second PPM of one Zppm is `InvalidData` here as in `j2k_decode`.
 pub fn j2k_read_header(data: &[u8]) -> Result<J2kHeader> {
     let mut reader = SliceReader::new(data);
-    read_main_header(&mut reader).map(|main| main.header)
+    let main = read_main_header(&mut reader, &mut Budget::new(u64::MAX))?;
+    Ok(J2kHeader {
+        siz: main.siz,
+        cod: main.cod,
+        qcd: main.qcd,
+        qcc: main.per_component.qcc.entries.into_iter().collect(),
+        coc: main.per_component.coc.entries.into_iter().collect(),
+        rgn: main.per_component.rgn.entries.into_iter().collect(),
+        poc: main.poc,
+    })
 }
 
 fn image_rect(siz: &SizMarker) -> Rect {
@@ -282,7 +288,7 @@ fn reduced(rect: Rect, reduce: u32) -> Rect {
 }
 
 fn tile_coding(
-    header: &J2kHeader,
+    header: &MainHeader,
     tile: Option<&TileData>,
     budget: &mut Budget,
 ) -> Result<TileCoding> {
@@ -298,21 +304,24 @@ fn tile_coding(
     let mut components = Vec::with_capacity(usize::from(num_comps));
     for i in 0..num_comps {
         let style = tile
+            .per_component
             .coc
-            .get(&i)
+            .get(i)
             .or(tile_style.as_ref())
-            .or(header.coc.get(&i))
+            .or(header.per_component.coc.get(i))
             .unwrap_or(&main_style);
         let qcd = tile
+            .per_component
             .qcc
-            .get(&i)
+            .get(i)
             .or(tile.qcd.as_ref())
-            .or(header.qcc.get(&i))
+            .or(header.per_component.qcc.get(i))
             .unwrap_or(&header.qcd);
         let shift = tile
+            .per_component
             .rgn
-            .get(&i)
-            .or(header.rgn.get(&i))
+            .get(i)
+            .or(header.per_component.rgn.get(i))
             .map_or(0, |rgn| rgn.shift);
         components.push(component_coding(style, qcd, shift, budget)?);
     }
@@ -423,13 +432,63 @@ fn step_sizes(qcd: &QcdMarker, num_decomp: u32, budget: &mut Budget) -> Result<V
 }
 
 struct MainHeader<'a> {
-    header: J2kHeader,
-    others: Vec<u16>,
-    ppm: Option<BTreeMap<u8, &'a [u8]>>,
+    siz: SizMarker,
+    cod: CodMarker,
+    qcd: QcdMarker,
+    per_component: PerComponent,
+    poc: Option<PocMarker>,
+    ppm: ByIndex<u8, &'a [u8]>,
+    unsupported: Option<u16>,
     stop: u16,
 }
 
-fn read_main_header<'a>(reader: &mut SliceReader<'a>) -> Result<MainHeader<'a>> {
+struct ByIndex<K, V> {
+    entries: Vec<(K, V)>,
+}
+
+impl<K, V> Default for ByIndex<K, V> {
+    fn default() -> Self {
+        Self {
+            entries: Vec::new(),
+        }
+    }
+}
+
+impl<K: Ord + Copy, V> ByIndex<K, V> {
+    fn push(&mut self, index: K, value: V, budget: &mut Budget) -> Result<()> {
+        grow(&mut self.entries, 1, budget)?;
+        self.entries.push((index, value));
+        Ok(())
+    }
+
+    fn sort(&mut self, second: impl Fn(K) -> Jp2Error) -> Result<()> {
+        self.entries.sort_unstable_by_key(|&(index, _)| index);
+        match self.entries.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+            Some(pair) => Err(second(pair[0].0)),
+            None => Ok(()),
+        }
+    }
+
+    fn get(&self, index: K) -> Option<&V> {
+        self.entries
+            .binary_search_by_key(&index, |&(at, _)| at)
+            .ok()
+            .map(|at| &self.entries[at].1)
+    }
+
+    fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    fn values(&self) -> impl Iterator<Item = &V> {
+        self.entries.iter().map(|(_, value)| value)
+    }
+}
+
+fn read_main_header<'a>(
+    reader: &mut SliceReader<'a>,
+    budget: &mut Budget,
+) -> Result<MainHeader<'a>> {
     let soc = read_marker(reader)?;
     if soc != SOC {
         return Err(Jp2Error::InvalidData(format!(
@@ -440,25 +499,23 @@ fn read_main_header<'a>(reader: &mut SliceReader<'a>) -> Result<MainHeader<'a>> 
     let mut siz: Option<SizMarker> = None;
     let mut cod: Option<CodMarker> = None;
     let mut qcd: Option<QcdMarker> = None;
-    let mut qcc = BTreeMap::new();
-    let mut coc = BTreeMap::new();
-    let mut rgn = BTreeMap::new();
+    let mut per_component = PerComponent::default();
     let mut poc: Option<PocMarker> = None;
-    let mut ppm = BTreeMap::new();
-    let mut others = Vec::new();
+    let mut ppm = ByIndex::default();
+    let mut unsupported = None;
     let mut stop = 0;
 
     while reader.remaining() >= 2 {
         let marker = read_marker(reader)?;
         match marker {
-            SIZ => siz = Some(read_siz(reader)?),
-            COD => cod = Some(read_cod(reader)?),
-            QCD => qcd = Some(read_qcd(reader)?),
+            SIZ => siz = Some(read_siz_with_budget(reader, budget)?),
+            COD => cod = Some(read_cod_with_budget(reader, budget)?),
+            QCD => qcd = Some(read_qcd_with_budget(reader, budget)?),
             QCC | COC | RGN => {
                 let siz = siz.as_ref().ok_or_else(|| {
                     Jp2Error::InvalidData(format!("marker 0x{marker:04X} before SIZ"))
                 })?;
-                read_per_component(reader, marker, siz, &mut qcc, &mut coc, &mut rgn)?;
+                per_component.read(reader, marker, siz, budget)?;
             }
             POC => {
                 let siz = siz
@@ -469,22 +526,20 @@ fn read_main_header<'a>(reader: &mut SliceReader<'a>) -> Result<MainHeader<'a>> 
                         "a second POC in the main header".to_string(),
                     ));
                 }
-                poc = Some(read_poc(reader, siz.num_comps)?);
+                poc = Some(read_poc_with_budget(reader, siz.num_comps, budget)?);
             }
             PPM => {
                 let (index, headers) = read_packed_headers(reader, "PPM")?;
-                if ppm.insert(index, headers).is_some() {
-                    return Err(Jp2Error::InvalidData(format!(
-                        "a second PPM with Zppm {index}"
-                    )));
-                }
+                ppm.push(index, headers, budget)?;
             }
             SOT | SOD | EOC => {
                 stop = marker;
                 break;
             }
             _ => {
-                others.push(marker);
+                if !matches!(marker, TLM | PLM | CRG | COM) {
+                    unsupported.get_or_insert(marker);
+                }
                 skip_segment(reader)?;
             }
         }
@@ -493,53 +548,77 @@ fn read_main_header<'a>(reader: &mut SliceReader<'a>) -> Result<MainHeader<'a>> 
     let siz = siz.ok_or_else(|| Jp2Error::InvalidData("missing SIZ marker".to_string()))?;
     let cod = cod.ok_or_else(|| Jp2Error::InvalidData("missing COD marker".to_string()))?;
     let qcd = qcd.ok_or_else(|| Jp2Error::InvalidData("missing QCD marker".to_string()))?;
+    per_component.sort()?;
+    ppm.sort(|index| Jp2Error::InvalidData(format!("a second PPM with Zppm {index}")))?;
 
     Ok(MainHeader {
-        header: J2kHeader {
-            siz,
-            cod,
-            qcd,
-            qcc,
-            coc,
-            rgn,
-            poc,
-        },
-        others,
-        ppm: (!ppm.is_empty()).then_some(ppm),
+        siz,
+        cod,
+        qcd,
+        per_component,
+        poc,
+        ppm,
+        unsupported,
         stop,
     })
 }
 
-fn read_per_component(
-    reader: &mut SliceReader,
-    marker: u16,
-    siz: &SizMarker,
-    qcc: &mut BTreeMap<u16, QcdMarker>,
-    coc: &mut BTreeMap<u16, CocMarker>,
-    rgn: &mut BTreeMap<u16, RgnMarker>,
-) -> Result<()> {
-    match marker {
-        QCC => {
-            let (comp, read) = read_qcc(reader, siz.num_comps)?;
-            keep_for_component(qcc, comp, read, siz, "QCC")
+#[derive(Default)]
+struct PerComponent {
+    qcc: ByIndex<u16, QcdMarker>,
+    coc: ByIndex<u16, CocMarker>,
+    rgn: ByIndex<u16, RgnMarker>,
+}
+
+impl PerComponent {
+    fn read(
+        &mut self,
+        reader: &mut SliceReader,
+        marker: u16,
+        siz: &SizMarker,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        match marker {
+            QCC => {
+                let (comp, read) = read_qcc_with_budget(reader, siz.num_comps, budget)?;
+                keep_for_component(&mut self.qcc, comp, read, siz, "QCC", budget)
+            }
+            COC => {
+                let (comp, read) = read_coc_with_budget(reader, siz.num_comps, budget)?;
+                keep_for_component(&mut self.coc, comp, read, siz, "COC", budget)
+            }
+            _ => {
+                let (comp, read) = read_rgn(reader, siz.num_comps)?;
+                keep_for_component(&mut self.rgn, comp, read, siz, "RGN", budget)
+            }
         }
-        COC => {
-            let (comp, read) = read_coc(reader, siz.num_comps)?;
-            keep_for_component(coc, comp, read, siz, "COC")
-        }
-        _ => {
-            let (comp, read) = read_rgn(reader, siz.num_comps)?;
-            keep_for_component(rgn, comp, read, siz, "RGN")
-        }
+    }
+
+    fn sort(&mut self) -> Result<()> {
+        let second = |name: &'static str| {
+            move |comp| {
+                Jp2Error::InvalidData(format!(
+                    "a second {name} for component {comp} in one header"
+                ))
+            }
+        };
+        self.qcc.sort(second("QCC"))?;
+        self.coc.sort(second("COC"))?;
+        self.rgn.sort(second("RGN"))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.qcc.is_empty() && self.coc.is_empty() && self.rgn.is_empty()
     }
 }
 
 fn keep_for_component<T>(
-    kept: &mut BTreeMap<u16, T>,
+    kept: &mut ByIndex<u16, T>,
     comp: u16,
     marker: T,
     siz: &SizMarker,
     name: &str,
+    budget: &mut Budget,
 ) -> Result<()> {
     if usize::from(comp) >= siz.comps.len() {
         return Err(Jp2Error::InvalidData(format!(
@@ -547,12 +626,7 @@ fn keep_for_component<T>(
             siz.comps.len()
         )));
     }
-    if kept.insert(comp, marker).is_some() {
-        return Err(Jp2Error::InvalidData(format!(
-            "a second {name} for component {comp} in one header"
-        )));
-    }
-    Ok(())
+    kept.push(comp, marker, budget)
 }
 
 fn skip_segment(reader: &mut SliceReader) -> Result<()> {
@@ -569,16 +643,11 @@ fn unsupported(what: impl Into<String>) -> Jp2Error {
     Jp2Error::UnsupportedFeature(what.into())
 }
 
-fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
-    for &marker in others {
-        match marker {
-            TLM | PLM | CRG | COM => {}
-            _ => {
-                return Err(unsupported(format!(
-                    "marker 0x{marker:04X} in the main header"
-                )))
-            }
-        }
+fn check_main_header(header: &MainHeader) -> Result<()> {
+    if let Some(marker) = header.unsupported {
+        return Err(unsupported(format!(
+            "marker 0x{marker:04X} in the main header"
+        )));
     }
 
     let siz = &header.siz;
@@ -634,7 +703,7 @@ fn check_main_header(header: &J2kHeader, others: &[u16]) -> Result<()> {
     if let Some(poc) = &header.poc {
         check_poc(&siz.comps, poc)?;
     }
-    check_per_component(&header.coc, &header.rgn)
+    check_per_component(&header.per_component)
 }
 
 fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
@@ -665,12 +734,9 @@ fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
     Ok(())
 }
 
-fn check_per_component(
-    coc: &BTreeMap<u16, CocMarker>,
-    rgn: &BTreeMap<u16, RgnMarker>,
-) -> Result<()> {
-    coc.values().try_for_each(check_coc)?;
-    rgn.values().try_for_each(check_rgn)
+fn check_per_component(per_component: &PerComponent) -> Result<()> {
+    per_component.coc.values().try_for_each(check_coc)?;
+    per_component.rgn.values().try_for_each(check_rgn)
 }
 
 fn check_rgn(rgn: &RgnMarker) -> Result<()> {
@@ -810,20 +876,23 @@ struct TileData {
     cod: Option<CodMarker>,
     poc: Option<PocMarker>,
     qcd: Option<QcdMarker>,
-    qcc: BTreeMap<u16, QcdMarker>,
-    coc: BTreeMap<u16, CocMarker>,
-    rgn: BTreeMap<u16, RgnMarker>,
+    per_component: PerComponent,
     body: Vec<u8>,
     headers: Option<Vec<u8>>,
     parts: u32,
 }
 
-fn ppm_series(segments: &BTreeMap<u8, &[u8]>) -> Result<Vec<u8>> {
-    let series = segments.values().copied().collect::<Vec<_>>().concat();
+fn ppm_series(segments: &ByIndex<u8, &[u8]>, budget: &mut Budget) -> Result<Vec<u8>> {
+    let mut series = Vec::with_capacity(segments.values().map(|s| s.len()).sum());
+    for segment in segments.values() {
+        series.extend_from_slice(segment);
+    }
     let mut end = 0;
+    budget.charge::<(u8, usize)>(segments.entries.len() as u64)?;
     let ends: Vec<(u8, usize)> = segments
+        .entries
         .iter()
-        .map(|(&index, segment)| {
+        .map(|&(index, segment)| {
             end += segment.len();
             (index, end)
         })
@@ -910,7 +979,7 @@ fn read_tile_parts(
         let first = tile.parts == 0;
         tile.parts += 1;
         let mut header_poc = false;
-        let mut ppt = BTreeMap::new();
+        let mut ppt = ByIndex::default();
 
         loop {
             let marker = read_marker(reader)?;
@@ -924,11 +993,11 @@ fn read_tile_parts(
                         ));
                     }
                     header_poc = true;
-                    let read = read_poc(reader, siz.num_comps)?;
+                    let read = read_poc_with_budget(reader, siz.num_comps, budget)?;
                     check_poc(&siz.comps, &read)?;
                     match &mut tile.poc {
                         Some(poc) if !first => {
-                            poc.changes.reserve_exact(read.changes.len());
+                            grow(&mut poc.changes, read.changes.len(), budget)?;
                             poc.changes.extend(read.changes);
                         }
                         None if first => tile.poc = Some(read),
@@ -946,19 +1015,12 @@ fn read_tile_parts(
                     )))
                 }
                 COD if tile.cod.is_none() => {
-                    let cod = read_cod(reader)?;
+                    let cod = read_cod_with_budget(reader, budget)?;
                     check_coding(&siz.comps, &cod)?;
                     tile.cod = Some(cod);
                 }
-                QCD if tile.qcd.is_none() => tile.qcd = Some(read_qcd(reader)?),
-                QCC | COC | RGN => read_per_component(
-                    reader,
-                    marker,
-                    siz,
-                    &mut tile.qcc,
-                    &mut tile.coc,
-                    &mut tile.rgn,
-                )?,
+                QCD if tile.qcd.is_none() => tile.qcd = Some(read_qcd_with_budget(reader, budget)?),
+                QCC | COC | RGN => tile.per_component.read(reader, marker, siz, budget)?,
                 COD | QCD => {
                     return Err(Jp2Error::InvalidData(format!(
                         "a second marker 0x{marker:04X} in a tile-part header"
@@ -971,11 +1033,7 @@ fn read_tile_parts(
                         ));
                     }
                     let (index, headers) = read_packed_headers(reader, "PPT")?;
-                    if ppt.insert(index, headers).is_some() {
-                        return Err(Jp2Error::InvalidData(format!(
-                            "a second PPT with Zppt {index} in a tile-part header"
-                        )));
-                    }
+                    ppt.push(index, headers, budget)?;
                 }
                 _ => {
                     return Err(Jp2Error::InvalidData(format!(
@@ -985,13 +1043,19 @@ fn read_tile_parts(
             }
         }
         if first {
-            check_per_component(&tile.coc, &tile.rgn)?;
+            tile.per_component.sort()?;
+            check_per_component(&tile.per_component)?;
         }
+        ppt.sort(|index| {
+            Jp2Error::InvalidData(format!(
+                "a second PPT with Zppt {index} in a tile-part header"
+            ))
+        })?;
         if let Some(entries) = &mut ppm {
-            let headers = entries.next_entry()?;
-            tile.headers
-                .get_or_insert_with(Vec::new)
-                .extend_from_slice(headers);
+            let entry = entries.next_entry()?;
+            let headers = tile.headers.get_or_insert_with(Vec::new);
+            grow(headers, entry.len(), budget)?;
+            headers.extend_from_slice(entry);
         } else if !ppt.is_empty() {
             if tile.headers.is_none() && !tile.body.is_empty() {
                 return Err(Jp2Error::InvalidData(format!(
@@ -1001,7 +1065,8 @@ fn read_tile_parts(
                 )));
             }
             let headers = tile.headers.get_or_insert_with(Vec::new);
-            for segment in ppt.into_values() {
+            grow(headers, ppt.values().map(|s| s.len()).sum(), budget)?;
+            for &segment in ppt.values() {
                 headers.extend_from_slice(segment);
             }
         }
@@ -1024,6 +1089,7 @@ fn read_tile_parts(
                     ))
                 })?
         };
+        grow(&mut tile.body, end - body_start, budget)?;
         tile.body.extend_from_slice(&data[body_start..end]);
 
         reader.seek(end)?;

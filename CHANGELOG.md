@@ -140,6 +140,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   29 057 bytes more than it counted. The count of a decode grows by at
   least one `usize` slot, 8 bytes on a 64-bit target, for each code-block
   with data.
+- What a decode builds or copies from the input counts against the limit:
+  each marker segment it keeps (SIZ's components, the precinct sizes of COD
+  and COC, the step sizes of QCD and QCC, the changes of POC) and the lists
+  of COC, QCC, RGN, PPM and PPT segments of each header; each tile's packet
+  data, packed packet headers and POC changes joined over its tile-parts,
+  and each code-block's coded bytes, at their whole new capacity each time
+  they grow; and a JP2 file's palette, component mapping and channel
+  definitions, with the lists that apply the channel definition. These were
+  left to the input's length, but held many bytes per input byte outside
+  the limit: up to 8.7 for a QCC kept, 8.0 for a channel definition, 4.0
+  for a palette, and 4.08 for coded bytes of one byte per code-block; and a
+  decode's peak passed its count in proportion to its input (162 962 bytes
+  for a 32 186-byte stream). Left uncounted are three copies of the input
+  made once at their exact size: the joined PPM segments, a JP2 file's ICC
+  profile, and the block decoder's copy of each codeword segment it
+  decodes. A copy that grows counts the sum of the capacities it passes
+  through, less than four times its length: 65 536 coded bytes given to a
+  code-block in one layer add two bytes per byte to a decode's count, its
+  tile's body and its block's, and four when one more byte comes in a
+  second layer. `Jp2Error::LimitExceeded` for an image now includes the
+  header's bytes counted before it.
+- **Breaking:** `jp2::Jp2File::apply` takes the file by value and moves its
+  colour specification into the image, so an ICC profile is no longer
+  copied: a 1 MiB profile peaked at twice its size outside the limit.
+- A second QCC, COC or RGN for one component, or a second PPM or PPT of
+  one index, in one header is `Jp2Error::InvalidData` once that header is
+  read rather than where it is met, naming the lowest such index; two
+  channels a JP2 channel definition gives one type and association are
+  found after its other checks, naming the two lowest such channels.
 
 ## [0.2.0] - 2026-12-07
 

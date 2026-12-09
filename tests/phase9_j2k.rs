@@ -448,10 +448,14 @@ fn an_image_above_the_default_limit_is_refused() {
     for offset in [10, 22, 26] {
         data = with_siz_field(&data, offset, 60_000);
     }
+    let header = j2k::j2k_read_header(&data).unwrap();
+    let header_bytes = 3 * header.siz.comps.len()
+        + header.cod.precinct_sizes.len()
+        + 2 * header.qcd.stepsizes.len();
     match j2k::j2k_decode(&data) {
         Err(Jp2Error::LimitExceeded { limit, needed }) => {
             assert_eq!(limit, justjp2::DEFAULT_LIMIT);
-            assert_eq!(needed, 60_000 * 60_000 * 4);
+            assert_eq!(needed, header_bytes as u64 + 60_000 * 60_000 * 4);
         }
         other => panic!("expected LimitExceeded, got {other:?}"),
     }

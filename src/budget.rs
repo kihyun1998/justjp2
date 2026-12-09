@@ -56,3 +56,14 @@ impl Budget {
         Ok(())
     }
 }
+
+pub(crate) fn grow<T>(vec: &mut Vec<T>, more: usize, budget: &mut Budget) -> Result<()> {
+    let needed = vec.len().saturating_add(more);
+    if needed <= vec.capacity() {
+        return Ok(());
+    }
+    let capacity = needed.max(vec.capacity().saturating_mul(2));
+    budget.charge::<T>(capacity as u64)?;
+    vec.reserve_exact(capacity - vec.len());
+    Ok(())
+}

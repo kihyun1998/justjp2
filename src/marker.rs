@@ -1,4 +1,5 @@
 /// Phase 9: JPEG 2000 marker segment definitions and read/write functions.
+use crate::budget::Budget;
 use crate::error::{Jp2Error, Result};
 use crate::stream::{SliceReader, VecWriter};
 
@@ -134,6 +135,13 @@ pub fn read_marker(reader: &mut SliceReader) -> Result<u16> {
 /// Read SIZ marker segment (after marker code has been consumed).
 /// Reads the length field, then the SIZ payload.
 pub fn read_siz(reader: &mut SliceReader) -> Result<SizMarker> {
+    read_siz_with_budget(reader, &mut Budget::new(u64::MAX))
+}
+
+pub(crate) fn read_siz_with_budget(
+    reader: &mut SliceReader,
+    budget: &mut Budget,
+) -> Result<SizMarker> {
     let length = reader.read_u16_be()? as usize; // Lsiz
     if length < 41 {
         return Err(Jp2Error::InvalidData("SIZ marker too short".to_string()));
@@ -162,6 +170,7 @@ pub fn read_siz(reader: &mut SliceReader) -> Result<SizMarker> {
         )));
     }
 
+    budget.charge::<SizComp>(u64::from(num_comps))?;
     let mut comps = Vec::with_capacity(num_comps as usize);
     for _ in 0..num_comps {
         let precision = reader.read_u8()?;
@@ -209,6 +218,13 @@ pub fn write_siz(writer: &mut VecWriter, siz: &SizMarker) {
 
 /// Read COD marker segment (after marker code has been consumed).
 pub fn read_cod(reader: &mut SliceReader) -> Result<CodMarker> {
+    read_cod_with_budget(reader, &mut Budget::new(u64::MAX))
+}
+
+pub(crate) fn read_cod_with_budget(
+    reader: &mut SliceReader,
+    budget: &mut Budget,
+) -> Result<CodMarker> {
     let length = reader.read_u16_be()? as usize; // Lcod
     if length < 12 {
         return Err(Jp2Error::InvalidData("COD marker too short".to_string()));
@@ -230,7 +246,7 @@ pub fn read_cod(reader: &mut SliceReader) -> Result<CodMarker> {
                 "COD of {length} bytes cannot hold {count} precinct sizes"
             )));
         }
-        reader.read_bytes(count)?.to_vec()
+        read_precinct_sizes(reader, count, budget)?
     } else {
         Vec::new()
     };
@@ -268,6 +284,16 @@ pub fn write_cod(writer: &mut VecWriter, cod: &CodMarker) {
     }
 }
 
+fn read_precinct_sizes(
+    reader: &mut SliceReader,
+    count: usize,
+    budget: &mut Budget,
+) -> Result<Vec<u8>> {
+    let sizes = reader.read_bytes(count)?;
+    budget.charge::<u8>(count as u64)?;
+    Ok(sizes.to_vec())
+}
+
 fn read_component_index(reader: &mut SliceReader, num_comps: u16) -> Result<u16> {
     if num_comps < 257 {
         Ok(u16::from(reader.read_u8()?))
@@ -293,6 +319,14 @@ fn component_index_len(num_comps: u16) -> usize {
 /// `InvalidData` when `Lcoc` cannot hold the fields, or the precinct sizes
 /// Scoc announces.
 pub fn read_coc(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, CocMarker)> {
+    read_coc_with_budget(reader, num_comps, &mut Budget::new(u64::MAX))
+}
+
+pub(crate) fn read_coc_with_budget(
+    reader: &mut SliceReader,
+    num_comps: u16,
+    budget: &mut Budget,
+) -> Result<(u16, CocMarker)> {
     let length = reader.read_u16_be()? as usize;
     let fixed = 8 + component_index_len(num_comps);
     if length < fixed {
@@ -312,7 +346,7 @@ pub fn read_coc(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, CocMar
                 "COC of {length} bytes cannot hold {count} precinct sizes"
             )));
         }
-        reader.read_bytes(count)?.to_vec()
+        read_precinct_sizes(reader, count, budget)?
     } else {
         Vec::new()
     };
@@ -394,6 +428,14 @@ pub struct PocMarker {
 /// `InvalidData` when `Lpoc` is not 2 plus a whole, non-zero number of
 /// changes (A-6); `OutOfBounds` when they run past the data.
 pub fn read_poc(reader: &mut SliceReader, num_comps: u16) -> Result<PocMarker> {
+    read_poc_with_budget(reader, num_comps, &mut Budget::new(u64::MAX))
+}
+
+pub(crate) fn read_poc_with_budget(
+    reader: &mut SliceReader,
+    num_comps: u16,
+    budget: &mut Budget,
+) -> Result<PocMarker> {
     let length = reader.read_u16_be()? as usize;
     let index_len = component_index_len(num_comps);
     let change_len = 5 + 2 * index_len;
@@ -404,6 +446,7 @@ pub fn read_poc(reader: &mut SliceReader, num_comps: u16) -> Result<PocMarker> {
         )));
     }
     let count = body / change_len;
+    budget.charge::<PocChange>(count as u64)?;
     let mut changes = Vec::with_capacity(count);
     for _ in 0..count {
         let res_start = reader.read_u8()?;
@@ -445,11 +488,18 @@ pub fn read_packed_headers<'a>(reader: &mut SliceReader<'a>, name: &str) -> Resu
 
 /// Read QCD marker segment (after marker code has been consumed).
 pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
+    read_qcd_with_budget(reader, &mut Budget::new(u64::MAX))
+}
+
+pub(crate) fn read_qcd_with_budget(
+    reader: &mut SliceReader,
+    budget: &mut Budget,
+) -> Result<QcdMarker> {
     let length = reader.read_u16_be()? as usize; // Lqcd
     if length < 3 {
         return Err(Jp2Error::InvalidData("QCD marker too short".to_string()));
     }
-    read_quantization(reader, length - 2)
+    read_quantization(reader, length - 2, budget)
 }
 
 /// Read a QCC marker segment (after the marker code has been consumed): the
@@ -457,16 +507,31 @@ pub fn read_qcd(reader: &mut SliceReader) -> Result<QcdMarker> {
 /// fewer than 257 components and two otherwise, and the quantization it gives
 /// that component, laid out as in QCD (T.800 A.6.5).
 pub fn read_qcc(reader: &mut SliceReader, num_comps: u16) -> Result<(u16, QcdMarker)> {
+    read_qcc_with_budget(reader, num_comps, &mut Budget::new(u64::MAX))
+}
+
+pub(crate) fn read_qcc_with_budget(
+    reader: &mut SliceReader,
+    num_comps: u16,
+    budget: &mut Budget,
+) -> Result<(u16, QcdMarker)> {
     let length = reader.read_u16_be()? as usize;
     let index_len = component_index_len(num_comps);
     if length < 3 + index_len {
         return Err(Jp2Error::InvalidData("QCC marker too short".to_string()));
     }
     let comp = read_component_index(reader, num_comps)?;
-    Ok((comp, read_quantization(reader, length - 2 - index_len)?))
+    Ok((
+        comp,
+        read_quantization(reader, length - 2 - index_len, budget)?,
+    ))
 }
 
-fn read_quantization(reader: &mut SliceReader, len: usize) -> Result<QcdMarker> {
+fn read_quantization(
+    reader: &mut SliceReader,
+    len: usize,
+    budget: &mut Budget,
+) -> Result<QcdMarker> {
     let quant_style = reader.read_u8()?; // Sqcd
 
     let style_bits = quant_style & 0x1F;
@@ -474,6 +539,7 @@ fn read_quantization(reader: &mut SliceReader, len: usize) -> Result<QcdMarker> 
 
     let stepsizes = if style_bits == 0 {
         // No quantization: each step size is 1 byte (exponent only)
+        budget.charge::<u16>(remaining as u64)?;
         let mut steps = Vec::with_capacity(remaining);
         for _ in 0..remaining {
             steps.push(reader.read_u8()? as u16);
@@ -482,6 +548,7 @@ fn read_quantization(reader: &mut SliceReader, len: usize) -> Result<QcdMarker> 
     } else {
         // Scalar quantization: each step size is 2 bytes
         let num_steps = remaining / 2;
+        budget.charge::<u16>(num_steps as u64)?;
         let mut steps = Vec::with_capacity(num_steps);
         for _ in 0..num_steps {
             steps.push(reader.read_u16_be()?);

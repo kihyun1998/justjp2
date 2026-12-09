@@ -74,25 +74,36 @@ match justjp2::decode_with_limit(&bytes, LIMIT) {
 }
 ```
 
-The limit counts every buffer whose size the headers set, through the
-image, tile, component, resolution, precinct and code-block counts and sizes
-they declare: the image's sample buffers, the list of tiles, each
-tile-component's sample buffers, its wavelet transform's working buffers and
-its records of coding parameters, precinct sizes, resolutions, sub-bands and
-quantization steps, each
-precinct's records with the code-block records and tag trees of its
-sub-bands, each code-block's codeword segment lengths, which the packet
-headers give, each tile's list of packets, and the block decoder's workspace,
-kept for the whole decode and reallocated only when a code-block does not
-fit it. Each is counted when it is allocated and not given back when it is
-freed, as the limit of [`justbig2`](https://github.com/kihyun1998/justbig2)
-is, so the counted part of what a decode holds at once never exceeds it. At
-a reduced resolution the sample buffers are counted at the reduced size; the
-records of the discarded resolutions are counted too, since they are built.
+Counted is every buffer whose size the headers set, through the image, tile,
+component, resolution, precinct and code-block counts and sizes they declare:
+the image's sample buffers; the list of tiles; each tile's components; each
+tile-component's sample buffers, the wavelet transform's working buffers, its
+coding parameters with its precinct sizes, its quantization step sizes and
+its records of resolutions and sub-bands; each precinct's records, and the
+code-block records and the two tag trees of each of its sub-bands; each
+code-block's codeword segment lengths, which the packet headers give; each
+tile's list of packets in progression order; the block decoder's workspace,
+kept for the whole decode and reallocated only when a code-block does not fit
+it; and, for a JP2 file, each channel its palette and component mapping make.
+Counted too is what the decoder builds or copies from the input: each marker
+segment it keeps and the lists that hold them; each tile's packet data and
+packed packet headers, and each code-block's coded bytes, counted at their
+whole new capacity each time they grow; and, for a JP2 file, its palette,
+component mapping and channel definitions, and the lists that apply the
+channel definition. Each is counted when it is allocated and not given back
+when it is freed, as the limit of
+[`justbig2`](https://github.com/kihyun1998/justbig2) is, so what a decode
+holds at once never exceeds the count by more than the uncounted part.
 
-Not counted: the input itself; what the decoder copies or reads from it,
-which grows with its length (each tile's packet data, each code-block's
-coded bytes, the marker segments).
+Not counted: the input itself, and three copies of it, each made once at its
+exact size, one byte for each byte of the input it takes: the packet headers
+of PPM marker segments, joined; a JP2 file's ICC profile, which the image
+returns; and the copy of a codeword segment the block decoder makes, held
+while its code-block decodes.
+
+At a reduced resolution the sample buffers are counted at the reduced size;
+the records of the discarded resolutions are counted too, since they are
+built.
 
 How many samples `DEFAULT_LIMIT` takes depends on the coding, in both
 directions from the 2^28 samples of the cap it replaces: more at larger
@@ -105,20 +116,20 @@ code-blocks, fewer where precincts cut code-blocks small. Measured with
 - with 64×64 code-blocks and five levels: 20.0 bytes per sample
   irreversible and 8.0 reversible, so the default takes about 4.3 × 10^8 and
   1.07 × 10^9 samples;
-- irreversible, with a precinct, and so a code-block, per sample: 364 bytes
+- irreversible, with a precinct, and so a code-block, per sample: 365 bytes
   per sample, so the default takes about 2.4 × 10^7 samples of such a stream;
-- the reference fixtures count 11.6 to 78.8 bytes per sample; at its peak
-  each holds at most 6 157 bytes more than it counts, and over the whole
-  decode it allocates less than 16 KiB plus 16 bytes per input byte more
-  (the most: 39 689 bytes from 5 867 bytes of input);
-- a 4 194 304 × 1 stream with one transform level peaks 4 867 bytes above
-  its count of 108 676 260 (reversible), and at 142 235 611 bytes against
-  159 007 960 counted (irreversible);
+- the reference fixtures count 13.7 to 81.3 bytes per sample; at its peak
+  each holds no more than it counts, and over the whole decode it allocates
+  less than 16 KiB plus 16 bytes per input byte more (the most: 28 601 bytes
+  from 5 867 bytes of input), freed before the peak;
+- a 4 194 304 × 1 stream with one transform level peaks at 108 681 127
+  bytes against 108 684 463 counted (reversible), and at 142 235 611 bytes
+  against 159 016 163 counted (irreversible);
 - a 2048 × 2048 stream with 4×4 code-blocks and no transform levels
-  allocates within 29 bytes of its count, and peaks at 60.8 MB against
+  allocates within 16 bytes of its count, and peaks at 60.8 MB against
   60.8 MB counted (reversible) and 94.4 MB against 111.2 MB (irreversible);
 - a stream of 1 024 components, 33 resolutions and 16 tiles, decoded at
-  `reduce` 32 so that no transform runs, allocates 37 074 bytes more than it
+  `reduce` 32 so that no transform runs, allocates 16 bytes more than it
   counts from 37 248 bytes of input;
 - a packet header that gives one code-block 164 empty codeword segments in
   each of 64 layers, 4 097 bytes, is counted 166 624 bytes for their lengths
