@@ -92,39 +92,29 @@ impl TgtTree {
         let idx = self.node_index(0, leaf_h, leaf_v);
         self.nodes[idx].value = value;
 
-        let mut lh = leaf_h;
-        let mut lv = leaf_v;
         for level in 1..self.levels.len() {
-            let ph = lh / 2;
-            let pv = lv / 2;
-            let parent_idx = self.node_index(level, ph, pv);
-
-            let (start, w, _h) = self.levels[level - 1];
-            let child_w = self.levels[level - 1].1;
-            let child_h = self.levels[level - 1].2;
+            let (ph, pv) = Self::ancestor(level, leaf_h, leaf_v);
+            let (start, child_w, child_h) = self.levels[level - 1];
 
             let c0h = ph * 2;
             let c0v = pv * 2;
             let mut min_val = i32::MAX;
             for cv in c0v..std::cmp::min(c0v + 2, child_h) {
                 for ch in c0h..std::cmp::min(c0h + 2, child_w) {
-                    let ci = start + (cv as usize) * (w as usize) + (ch as usize);
+                    let ci = start + (cv as usize) * (child_w as usize) + (ch as usize);
                     min_val = std::cmp::min(min_val, self.nodes[ci].value);
                 }
             }
+            let parent_idx = self.node_index(level, ph, pv);
             self.nodes[parent_idx].value = min_val;
-
-            lh = ph;
-            lv = pv;
         }
     }
 
     /// Codes a leaf's value up to `threshold`.
     pub fn encode(&mut self, bio: &mut BioWriter, leaf_h: u32, leaf_v: u32, threshold: i32) {
-        let path = self.collect_path(leaf_h, leaf_v);
-
         let mut low = 0i32;
-        for &idx in &path {
+        for level in (0..self.levels.len()).rev() {
+            let idx = self.ancestor_index(level, leaf_h, leaf_v);
             let node = &self.nodes[idx];
             if node.known {
                 low = node.value;
@@ -169,10 +159,9 @@ impl TgtTree {
         leaf_v: u32,
         threshold: i32,
     ) -> Result<Option<i32>> {
-        let path = self.collect_path(leaf_h, leaf_v);
-
         let mut low = 0i32;
-        for &idx in &path {
+        for level in (0..self.levels.len()).rev() {
+            let idx = self.ancestor_index(level, leaf_h, leaf_v);
             let node = &self.nodes[idx];
             if node.known {
                 low = node.value;
@@ -210,18 +199,16 @@ impl TgtTree {
         start + (v as usize) * (w as usize) + (h as usize)
     }
 
-    fn collect_path(&self, leaf_h: u32, leaf_v: u32) -> Vec<usize> {
-        let mut path = Vec::with_capacity(self.levels.len());
-        let mut h = leaf_h;
-        let mut v = leaf_v;
+    fn ancestor(level: usize, leaf_h: u32, leaf_v: u32) -> (u32, u32) {
+        let shift = level as u32;
+        (
+            leaf_h.checked_shr(shift).unwrap_or(0),
+            leaf_v.checked_shr(shift).unwrap_or(0),
+        )
+    }
 
-        for level in 0..self.levels.len() {
-            path.push(self.node_index(level, h, v));
-            h /= 2;
-            v /= 2;
-        }
-
-        path.reverse();
-        path
+    fn ancestor_index(&self, level: usize, leaf_h: u32, leaf_v: u32) -> usize {
+        let (h, v) = Self::ancestor(level, leaf_h, leaf_v);
+        self.node_index(level, h, v)
     }
 }

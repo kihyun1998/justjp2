@@ -120,8 +120,8 @@ code-blocks, fewer where precincts cut code-blocks small. Measured with
   per sample, so the default takes about 2.4 × 10^7 samples of such a stream;
 - the reference fixtures count 13.7 to 81.3 bytes per sample; at its peak
   each holds no more than it counts, and over the whole decode it allocates
-  less than 16 KiB plus 16 bytes per input byte more (the most: 28 601 bytes
-  from 5 867 bytes of input), freed before the peak;
+  less than 16 KiB more, beside its uncounted copies of input bytes (the
+  most: 5 049 bytes from 5 867 bytes of input), freed before the peak;
 - a 4 194 304 × 1 stream with one transform level peaks at 108 681 127
   bytes against 108 684 463 counted (reversible), and at 142 235 611 bytes
   against 159 016 163 counted (irreversible);
@@ -133,7 +133,7 @@ code-blocks, fewer where precincts cut code-blocks small. Measured with
   counts from 37 248 bytes of input;
 - a packet header that gives one code-block 164 empty codeword segments in
   each of 64 layers, 4 097 bytes, is counted 166 624 bytes for their lengths
-  and allocates 16 bytes more.
+  and allocates no more.
 
 ## Features
 

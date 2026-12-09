@@ -445,6 +445,13 @@ fn the_bytes_counted_cover_what_the_decode_allocates_and_holds() {
 
 const UNCOUNTED: u64 = 16 * 1024;
 
+const MIN_SEGMENT_LENGTH_BITS: u64 = 3;
+
+fn uncounted_copies(input: u64) -> u64 {
+    let most_segments = 8 * input / MIN_SEGMENT_LENGTH_BITS;
+    input + 2 * most_segments
+}
+
 #[test]
 fn the_wavelet_transform_of_a_wide_image_stays_within_the_bytes_counted() {
     for reversible in [true, false] {
@@ -657,7 +664,6 @@ fn a_reduced_jp2_decode_counts_its_reduced_buffers_against_the_limit() {
 }
 
 const STATED_BYTES_PER_SAMPLE: u64 = 96;
-const ALLOCATED_PER_INPUT_BYTE: u64 = 16;
 
 #[test]
 fn every_fixture_decodes_within_the_stated_limit() {
@@ -689,16 +695,19 @@ fn every_fixture_decodes_within_the_stated_limit() {
         let (peak, total) =
             allocated_while(|| within = Some(justjp2::decode_with_limit(&data, used).unwrap()));
         let within = within.unwrap();
-        let input = data.len() as u64;
-        eprintln!("  peak {peak}, {total} allocated, from {input} bytes of input");
+        eprintln!(
+            "  peak {peak}, {total} allocated, from {} bytes of input",
+            data.len()
+        );
         assert!(
             peak as u64 <= used + UNCOUNTED,
             "{name}: peak {peak} more than {UNCOUNTED} above the {used} bytes counted"
         );
         assert!(
-            total as u64 <= used + UNCOUNTED + ALLOCATED_PER_INPUT_BYTE * input,
-            "{name}: {total} bytes allocated, more than {UNCOUNTED} and {ALLOCATED_PER_INPUT_BYTE} \
-             per input byte above the {used} counted"
+            total as u64 <= used + UNCOUNTED + uncounted_copies(data.len() as u64),
+            "{name}: {total} bytes allocated, more than {UNCOUNTED} and the copies of {} input \
+             bytes above the {used} counted",
+            data.len()
         );
         assert_eq!(
             within.components[0].data, image.components[0].data,
@@ -1246,21 +1255,37 @@ fn coded_bytes_are_held_at_the_size_counted() {
 }
 
 #[test]
-fn a_stream_of_one_coded_byte_per_code_block_peaks_within_the_bytes_counted() {
-    let packet = one_byte_per_block(128, 1).concat();
-    let data = codestream_shaped((512, 512, 0), 0, Vec::new(), true, &packet);
+fn a_stream_of_one_coded_byte_per_code_block_allocates_within_the_bytes_counted() {
+    let side = 128;
+    let blocks = u64::from(side * side);
+    let packet = one_byte_per_block(side, 1).concat();
+    let data = codestream_shaped((4 * side, 4 * side, 0), 0, Vec::new(), true, &packet);
     let used = counted(&data, 0);
     let mut decoded = None;
     let (peak, total) = allocated_while(|| decoded = Some(justjp2::decode_with_limit(&data, used)));
     eprintln!(
-        "512x512, a coded byte for each of 16 384 code-blocks, {} input bytes: {used} bytes \
+        "{0}x{0}, a coded byte for each of {blocks} code-blocks, {1} input bytes: {used} bytes \
          counted, {total} allocated, peak {peak}",
+        4 * side,
         data.len()
     );
     decoded.unwrap().unwrap();
     assert!(
         peak as u64 <= used + UNCOUNTED,
         "peak {peak} more than {UNCOUNTED} above the {used} counted"
+    );
+    let segment_copies = blocks * (1 + 2);
+    assert!(
+        total as u64 <= used + UNCOUNTED + segment_copies,
+        "{total} bytes allocated, more than {UNCOUNTED} and the {segment_copies} of the segment \
+         copies above the {used} counted"
+    );
+    assert!(segment_copies > UNCOUNTED, "{segment_copies}");
+    let derived = uncounted_copies(data.len() as u64);
+    assert!(
+        total as u64 <= used + UNCOUNTED + derived,
+        "{total} bytes allocated, more than {UNCOUNTED} and the {derived} of the copies derived \
+         from the input above the {used} counted"
     );
 }
 
