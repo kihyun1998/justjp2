@@ -58,7 +58,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `jp2::jp2_read` returns a `jp2::Jp2File`, the codestream with the JP2
   header's colour specification, palette, component mapping and channel
   definition in private fields, `Jp2File::codestream` gives the codestream,
-  and `Jp2File::apply` applies the header to a decoded image;
+  and `Jp2File::apply` takes the file and applies the header to a decoded
+  image, moving the colour specification into it, an ICC profile uncopied;
   `jp2::jp2_decode_with_budget` decodes a JP2 file under a `Budget`, which
   is charged for each channel the palette and mapping make.
 
@@ -161,9 +162,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tile's body and its block's, and four when one more byte comes in a
   second layer. `Jp2Error::LimitExceeded` for an image now includes the
   header's bytes counted before it.
-- **Breaking:** `jp2::Jp2File::apply` takes the file by value and moves its
-  colour specification into the image, so an ICC profile is no longer
-  copied: a 1 MiB profile peaked at twice its size outside the limit.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two
