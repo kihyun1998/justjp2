@@ -57,8 +57,14 @@ unsafe impl GlobalAlloc for Counting {
     }
 
     unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-        record(new_size, layout.size());
-        System.realloc(ptr, layout, new_size)
+        let new_ptr = System.realloc(ptr, layout, new_size);
+        if new_ptr == ptr {
+            record(new_size, layout.size());
+        } else if !new_ptr.is_null() {
+            record(new_size, 0);
+            record(0, layout.size());
+        }
+        new_ptr
     }
 }
 
@@ -82,6 +88,38 @@ fn allocated_while(decode: impl FnOnce()) -> (usize, usize) {
 }
 
 const MB: usize = 1 << 20;
+
+#[test]
+fn a_reallocation_that_moves_its_buffer_counts_the_old_and_the_new_at_once() {
+    let mut moved_from = None;
+    let peak = peak_while(|| {
+        let mut buffer = Vec::<u8>::with_capacity(16);
+        while moved_from.is_none() && buffer.capacity() < 256 * MB {
+            let (before, at) = (buffer.capacity(), buffer.as_ptr());
+            buffer.reserve_exact(2 * before);
+            assert_eq!(buffer.capacity(), 2 * before);
+            if buffer.as_ptr() != at {
+                moved_from = Some(before);
+            }
+        }
+    });
+    let before = moved_from.expect("doubling a buffer up to 256 MiB never moved it");
+    assert_eq!(peak, before + 2 * before);
+}
+
+#[test]
+fn a_reallocation_counts_the_old_buffer_beside_the_new_only_when_it_moves() {
+    let (old, new) = (64 * 1024, 32 * 1024);
+    let mut moved = false;
+    let peak = peak_while(|| {
+        let mut buffer = Vec::<u8>::with_capacity(old);
+        let at = buffer.as_ptr();
+        buffer.shrink_to(new);
+        assert_eq!(buffer.capacity(), new);
+        moved = buffer.as_ptr() != at;
+    });
+    assert_eq!(peak, if moved { old + new } else { old }, "moved: {moved}");
+}
 
 fn codestream(size: u32, cblk_exp: u8, precinct_sizes: Vec<u8>, reversible: bool) -> Vec<u8> {
     codestream_with_body(size, cblk_exp, precinct_sizes, reversible, 4)
