@@ -196,6 +196,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   holds is read the same. Each code-block counts 8 bytes more against the
   limit, and the list of the code-blocks a header first reaches is counted
   too: the reference fixtures count 56 to 4 144 bytes more.
+- Checking the progression orders of POC and COD against the components'
+  sub-sampling takes time in proportion to the input, where every component
+  was gone through again for each change of a POC and each tile's COD. A
+  2.1 MB stream of 16 384 components with 7 281 changes in each of 32
+  tile-parts took 3.5 to 3.8 s and takes 15 ms. What is decoded and what is
+  refused are the same.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two

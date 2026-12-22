@@ -89,7 +89,8 @@ pub fn j2k_decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> Result<Image> {
     let mut reader = SliceReader::new(data);
     let header = read_main_header(&mut reader, budget)?;
-    check_main_header(&header)?;
+    let not_power_of_two = first_factor_not_a_power_of_two(&header.siz.comps, budget);
+    check_main_header(&header, not_power_of_two)?;
     if header.stop != SOT {
         return Err(Jp2Error::InvalidData(
             "codestream has no tile-part".to_string(),
@@ -118,6 +119,7 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
         data,
         &mut reader,
         siz,
+        not_power_of_two,
         across * down,
         ppm.as_deref(),
         budget,
@@ -642,7 +644,7 @@ fn unsupported(what: impl Into<String>) -> Jp2Error {
     Jp2Error::UnsupportedFeature(what.into())
 }
 
-fn check_main_header(header: &MainHeader) -> Result<()> {
+fn check_main_header(header: &MainHeader, not_power_of_two: Option<usize>) -> Result<()> {
     if let Some(marker) = header.unsupported {
         return Err(unsupported(format!(
             "marker 0x{marker:04X} in the main header"
@@ -698,14 +700,14 @@ fn check_main_header(header: &MainHeader) -> Result<()> {
             )));
         }
     }
-    check_coding(&siz.comps, &header.cod)?;
+    check_coding(&siz.comps, &header.cod, not_power_of_two)?;
     if let Some(poc) = &header.poc {
-        check_poc(&siz.comps, poc)?;
+        check_poc(poc, not_power_of_two)?;
     }
     check_per_component(&header.per_component)
 }
 
-fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
+fn check_poc(poc: &PocMarker, not_power_of_two: Option<usize>) -> Result<()> {
     for change in &poc.changes {
         let invalid = |what: String| Err(Jp2Error::InvalidData(format!("POC: {what}")));
         let order = progression_order(change.order, "POC")?;
@@ -724,7 +726,7 @@ fn check_poc(comps: &[SizComp], poc: &PocMarker) -> Result<()> {
                 change.comp_start, change.comp_end
             ));
         }
-        check_position_order(comps, order, "POC")?;
+        check_position_order(order, not_power_of_two, "POC")?;
     }
     Ok(())
 }
@@ -741,10 +743,10 @@ fn check_rgn(rgn: &RgnMarker) -> Result<()> {
     Ok(())
 }
 
-fn check_coding(comps: &[SizComp], cod: &CodMarker) -> Result<()> {
+fn check_coding(comps: &[SizComp], cod: &CodMarker, not_power_of_two: Option<usize>) -> Result<()> {
     let order = check_cod(cod)?;
     check_colour_transform(comps, cod)?;
-    check_position_order(comps, order, "COD")
+    check_position_order(order, not_power_of_two, "COD")
 }
 
 fn check_cod(cod: &CodMarker) -> Result<ProgOrder> {
@@ -837,11 +839,19 @@ fn progression_order(code: u8, name: &str) -> Result<ProgOrder> {
         .ok_or_else(|| Jp2Error::InvalidData(format!("{name}: progression order {code}")))
 }
 
-fn check_position_order(comps: &[SizComp], order: ProgOrder, name: &str) -> Result<()> {
-    let uneven = comps
+fn first_factor_not_a_power_of_two(comps: &[SizComp], budget: &mut Budget) -> Option<usize> {
+    budget.count_work(comps.len() as u64);
+    comps
         .iter()
-        .position(|c| !c.dx.is_power_of_two() || !c.dy.is_power_of_two());
-    match (order, uneven) {
+        .position(|c| !c.dx.is_power_of_two() || !c.dy.is_power_of_two())
+}
+
+fn check_position_order(
+    order: ProgOrder,
+    not_power_of_two: Option<usize>,
+    name: &str,
+) -> Result<()> {
+    match (order, not_power_of_two) {
         (ProgOrder::Rpcl | ProgOrder::Pcrl, Some(i)) => Err(Jp2Error::InvalidData(format!(
             "{name}: progression order {} with component {i} sub-sampled by a factor that is \
              not a power of two",
@@ -940,6 +950,7 @@ fn read_tile_parts(
     data: &[u8],
     reader: &mut SliceReader,
     siz: &SizMarker,
+    not_power_of_two: Option<usize>,
     num_tiles: u32,
     ppm: Option<&[u8]>,
     budget: &mut Budget,
@@ -990,7 +1001,7 @@ fn read_tile_parts(
                     }
                     header_poc = true;
                     let read = read_poc_with_budget(reader, siz.num_comps, budget)?;
-                    check_poc(&siz.comps, &read)?;
+                    check_poc(&read, not_power_of_two)?;
                     match &mut tile.poc {
                         Some(poc) if !first => {
                             grow(&mut poc.changes, read.changes.len(), budget)?;
@@ -1012,7 +1023,7 @@ fn read_tile_parts(
                 }
                 COD if tile.cod.is_none() => {
                     let cod = read_cod_with_budget(reader, budget)?;
-                    check_coding(&siz.comps, &cod)?;
+                    check_coding(&siz.comps, &cod, not_power_of_two)?;
                     tile.cod = Some(cod);
                 }
                 QCD if tile.qcd.is_none() => tile.qcd = Some(read_qcd_with_budget(reader, budget)?),
@@ -1127,6 +1138,8 @@ mod tests {
         layers: u16,
         num_decomp: u8,
         volumes: Vec<Volume>,
+        tile_cod: bool,
+        tile_part_volumes: Vec<Vec<Volume>>,
         tile: Tile,
         packets: Vec<u8>,
     }
@@ -1146,6 +1159,8 @@ mod tests {
                 layers: 1,
                 num_decomp: 0,
                 volumes: vec![],
+                tile_cod: false,
+                tile_part_volumes: vec![vec![]],
                 tile: Tile {
                     x_offset: 1,
                     width: 2,
@@ -1186,23 +1201,21 @@ mod tests {
                         .collect(),
                 },
             );
-            write_cod(
-                &mut out,
-                &CodMarker {
-                    coding_style: 0,
-                    prog_order: 0,
-                    num_layers: self.layers,
-                    mct: 0,
-                    style: ComponentStyle {
-                        num_decomp: self.num_decomp,
-                        cblk_width_exp: self.tile.cblk_exp,
-                        cblk_height_exp: self.tile.cblk_exp,
-                        cblk_style: 0,
-                        transform: 1,
-                        precinct_sizes: vec![],
-                    },
+            let cod = CodMarker {
+                coding_style: 0,
+                prog_order: 0,
+                num_layers: self.layers,
+                mct: 0,
+                style: ComponentStyle {
+                    num_decomp: self.num_decomp,
+                    cblk_width_exp: self.tile.cblk_exp,
+                    cblk_height_exp: self.tile.cblk_exp,
+                    cblk_style: 0,
+                    transform: 1,
+                    precinct_sizes: vec![],
                 },
-            );
+            };
+            write_cod(&mut out, &cod);
             write_qcd(
                 &mut out,
                 &QcdMarker {
@@ -1210,27 +1223,39 @@ mod tests {
                     stepsizes: vec![8 << 3; 1 + 3 * usize::from(self.num_decomp)],
                 },
             );
-            if !self.volumes.is_empty() {
-                self.write_poc(&mut out);
-            }
+            self.write_poc(&mut out, &self.volumes);
             for tile_index in 0..self.tiles {
-                write_sot(
-                    &mut out,
-                    &SotMarker {
-                        tile_index,
-                        tile_part_len: 14 + self.packets.len() as u32,
-                        tile_part_no: 0,
-                        num_tile_parts: 1,
-                    },
-                );
-                out.write_u16_be(SOD);
-                out.write_bytes(&self.packets);
+                for (part, volumes) in self.tile_part_volumes.iter().enumerate() {
+                    let mut rest = VecWriter::new();
+                    if self.tile_cod && part == 0 {
+                        write_cod(&mut rest, &cod);
+                    }
+                    self.write_poc(&mut rest, volumes);
+                    rest.write_u16_be(SOD);
+                    if part == 0 {
+                        rest.write_bytes(&self.packets);
+                    }
+                    let rest = rest.into_vec();
+                    write_sot(
+                        &mut out,
+                        &SotMarker {
+                            tile_index,
+                            tile_part_len: 12 + rest.len() as u32,
+                            tile_part_no: part as u8,
+                            num_tile_parts: self.tile_part_volumes.len() as u8,
+                        },
+                    );
+                    out.write_bytes(&rest);
+                }
             }
             out.write_u16_be(EOC);
             out.into_vec()
         }
 
-        fn write_poc(&self, out: &mut VecWriter) {
+        fn write_poc(&self, out: &mut VecWriter, volumes: &[Volume]) {
+            if volumes.is_empty() {
+                return;
+            }
             let wide = self.subsampling.len() > 256;
             let write_index = |out: &mut VecWriter, index: u16| {
                 if wide {
@@ -1241,8 +1266,8 @@ mod tests {
             };
             let volume_len = if wide { 9 } else { 7 };
             out.write_u16_be(POC);
-            out.write_u16_be(2 + volume_len * self.volumes.len() as u16);
-            for volume in &self.volumes {
+            out.write_u16_be(2 + volume_len * volumes.len() as u16);
+            for volume in volumes {
                 out.write_u8(volume.res.0);
                 write_index(out, volume.comp.0);
                 out.write_u16_be(volume.layer_end);
@@ -1257,16 +1282,19 @@ mod tests {
         let data = stream.bytes();
         let mut budget = Budget::new(DEFAULT_LIMIT);
         j2k_decode_with_budget(&data, 0, &mut budget).unwrap();
-        let bytes = data.len() as u64 + budget.used();
+        assert_steps_are_bounded(what, data.len(), stream.packets.len(), &budget)
+    }
+
+    fn assert_steps_are_bounded(what: &str, input: usize, packets: usize, budget: &Budget) -> u64 {
+        let bytes = input as u64 + budget.used();
         let work = budget.work();
         eprintln!(
-            "{what}: {} input bytes, {} charged, {work} steps, {:.2} a byte",
-            data.len(),
+            "{what}: {input} input bytes, {} charged, {work} steps, {:.2} a byte",
             budget.used(),
             work as f64 / bytes as f64
         );
         assert!(work > 0, "{what}: no work counted");
-        let packet_bits = 8 * stream.packets.len() as u64;
+        let packet_bits = 8 * packets as u64;
         assert!(
             work <= STEPS_PER_BYTE * bytes + STEPS_PER_PACKET_BIT * packet_bits,
             "{what}: {work} steps for {bytes} bytes, {packet_bits} bits of them in packets"
@@ -1522,6 +1550,112 @@ mod tests {
                 },
             );
         }
+    }
+
+    fn changes_over_every_component() -> Vec<Volume> {
+        vec![
+            Volume {
+                layer_end: 1,
+                res: (0, 1),
+                comp: (0, 16_384),
+                order: 0,
+            };
+            7281
+        ]
+    }
+
+    #[test]
+    fn a_main_header_poc_over_many_components_takes_bounded_work() {
+        assert_work_is_bounded(
+            "7 281 changes over 16 384 components in the main header",
+            &Stream {
+                subsampling: vec![2; 16_384],
+                volumes: changes_over_every_component(),
+                ..Stream::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_poc_in_each_tile_part_over_many_components_takes_bounded_work() {
+        assert_work_is_bounded(
+            "7 281 changes over 16 384 components in each of 32 tile-parts",
+            &Stream {
+                subsampling: vec![2; 16_384],
+                tile_part_volumes: vec![changes_over_every_component(); 32],
+                ..Stream::default()
+            },
+        );
+    }
+
+    fn assert_a_refused_poc_takes_bounded_work(what: &str, mut stream: Stream) {
+        stream.subsampling[16_383] = 3;
+        let data = stream.bytes();
+        let mut budget = Budget::new(DEFAULT_LIMIT);
+        match j2k_decode_with_budget(&data, 0, &mut budget) {
+            Err(Jp2Error::InvalidData(msg)) => assert_eq!(
+                msg,
+                "POC: progression order 2 with component 16383 sub-sampled by a factor that is \
+                 not a power of two"
+            ),
+            other => panic!("{what}: expected InvalidData, got {other:?}"),
+        }
+        assert_steps_are_bounded(what, data.len(), 0, &budget);
+    }
+
+    fn changes_ending_in_a_position_led_order() -> Vec<Volume> {
+        let mut changes = changes_over_every_component();
+        changes.last_mut().unwrap().order = 2;
+        changes
+    }
+
+    #[test]
+    fn a_main_header_poc_refused_at_its_last_change_takes_bounded_work() {
+        assert_a_refused_poc_takes_bounded_work(
+            "refused at the last change in the main header",
+            Stream {
+                subsampling: vec![2; 16_384],
+                volumes: changes_ending_in_a_position_led_order(),
+                ..Stream::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_poc_refused_in_the_last_tile_part_takes_bounded_work() {
+        let mut tile_part_volumes = vec![changes_over_every_component(); 31];
+        tile_part_volumes.push(changes_ending_in_a_position_led_order());
+        assert_a_refused_poc_takes_bounded_work(
+            "refused at the last change of 32 tile-parts",
+            Stream {
+                subsampling: vec![2; 16_384],
+                tile_part_volumes,
+                ..Stream::default()
+            },
+        );
+    }
+
+    #[test]
+    fn a_cod_in_each_of_many_tiles_over_many_components_takes_bounded_work() {
+        let data = Stream {
+            tiles: 65_534,
+            subsampling: vec![128; 16_384],
+            tile_cod: true,
+            ..Stream::default()
+        }
+        .bytes();
+        let mut budget = Budget::new(96 << 20);
+        match j2k_decode_with_budget(&data, 0, &mut budget) {
+            Err(Jp2Error::LimitExceeded { .. }) => {}
+            other => panic!("expected LimitExceeded, got {other:?}"),
+        }
+        let work = assert_steps_are_bounded(
+            "a COD in each of 65 534 tiles over 16 384 components",
+            data.len(),
+            0,
+            &budget,
+        );
+        assert!(work > 16_384, "refused before a tile was decoded");
     }
 
     #[test]

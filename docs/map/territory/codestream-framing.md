@@ -32,7 +32,7 @@ Read from the source and run, 2026-12-02.
 - `src/marker.rs — read_marker`, `SizMarker`, `SizComp`, `read_siz`, `write_siz`, `CodMarker`, `read_cod`, `write_cod`, `QcdMarker`, `read_qcd`, `write_qcd`, `SotMarker`, `read_sot`, `write_sot`, the marker constants
 - `src/marker.rs — read_qcc`, `read_quantization`, `CocMarker`, `ComponentStyle`, `read_component_style`, `read_coc`, `RgnMarker`, `read_rgn`, `PocMarker`, `PocChange`, `read_poc`, `read_component_index`, `component_index_len`
 - `src/marker.rs — read_packed_headers`, and the `read_*_with_budget` readers the decoder reads SIZ, COD, COC, QCD, QCC and POC with
-- `src/j2k.rs — J2kHeader` (with the main `coc` and `rgn` maps and `poc`), `MainHeader`, `ByIndex`, `PerComponent`, `ppm_series`, `PpmEntries`, `j2k_decode`, `j2k_decode_with_reduce`, `j2k_decode_with_budget`, `j2k_read_header`, `read_main_header`, `keep_for_component`, `check_main_header`, `check_coding`, `check_cod`, `check_per_component`, `check_coc`, `check_rgn`, `check_poc`, `check_component_style`, `check_quantization`, `check_position_order`, `check_colour_transform`, `tile_coding`, `component_coding`, `step_sizes`, `read_tile_parts`, `TileData`, `skip_segment`
+- `src/j2k.rs — J2kHeader` (with the main `coc` and `rgn` maps and `poc`), `MainHeader`, `ByIndex`, `PerComponent`, `ppm_series`, `PpmEntries`, `j2k_decode`, `j2k_decode_with_reduce`, `j2k_decode_with_budget`, `j2k_read_header`, `read_main_header`, `keep_for_component`, `check_main_header`, `check_coding`, `check_cod`, `check_per_component`, `check_coc`, `check_rgn`, `check_poc`, `check_component_style`, `check_quantization`, `first_factor_not_a_power_of_two`, `check_position_order`, `check_colour_transform`, `tile_coding`, `component_coding`, `step_sizes`, `read_tile_parts`, `TileData`, `skip_segment`
 - Tests: `tests/phase9_j2k.rs`, `tests/phase11_compat.rs`
 
 ## Reference behaviour
@@ -43,7 +43,7 @@ Read from the source and run, 2026-12-02.
 ## Cross-cutting invariants
 - [tile-bounds](../invariant/tile-bounds.md) — the grid and the tile rectangle come from `tile_grid` and `tile_rect`.
 - [input-bounded-sizes](../invariant/input-bounded-sizes.md) — SIZ, each COD, each COC, QCC and RGN and each `Psot` are checked where they are read, and COC, QCC and RGN markers are kept one entry per marker.
-- [bounded-work](../invariant/bounded-work.md) — tiles without a coding of their own share the main header's volumes; `check_position_order`, called by `check_poc` for each change of a POC and by `check_coding` for each COD in a tile's header, does not hold it yet (`check_poc` Tracked: #22).
+- [bounded-work](../invariant/bounded-work.md) — tiles without a coding of their own share the main header's volumes; the components are searched once for a sub-sampling factor that is not a power of two (`first_factor_not_a_power_of_two`), for every COD and POC change of the codestream.
 
 ## Blast radius
 - [tile-body-format](tile-body-format.md) — what the body may contain is what this layer lets through; a refusal lifted here must come with the body syntax it implies.

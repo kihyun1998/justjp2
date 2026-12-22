@@ -904,10 +904,11 @@ fn rpcl_and_pcrl_over_a_factor_not_a_power_of_two_are_invalid() {
     for order in [2, 3] {
         let mut patched = data.clone();
         patched[at] = order;
-        assert_invalid(
-            &patched,
-            &format!("progression order {order} with component 2 sub-sampled by a factor"),
-        );
+        let expected =
+            format!("COD: progression order {order} with component 2 sub-sampled by a factor");
+        assert_invalid(&patched, &expected);
+        let cod = segment_bytes(&patched, COD);
+        assert_invalid(&in_tile_part_header(&data, 0, cod), &expected);
     }
     assert!(j2k::j2k_decode(&data).is_ok());
 }
