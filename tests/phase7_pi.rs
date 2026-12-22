@@ -1,7 +1,11 @@
+#[path = "common/random.rs"]
+mod random;
+
 use justjp2::budget::Budget;
 use justjp2::pi::{PacketIndex, PacketOrder, PiComponent, PiResolution, Progression};
 use justjp2::tcd::{precinct_count, resolution_rect, Rect};
 use justjp2::types::ProgOrder;
+use random::Random;
 use std::collections::HashSet;
 
 fn res(x0: u32, y0: u32, pp: u32, across: u32, down: u32) -> PiResolution {
@@ -382,64 +386,53 @@ fn a_volume_of_packets_already_included_adds_none() {
     );
 }
 
-struct Random(u64);
-
-impl Random {
-    fn below(&mut self, end: u32) -> u32 {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        ((self.0 >> 32) % u64::from(end)) as u32
+fn random_component(random: &mut Random, tile: Rect) -> PiComponent {
+    let (dx, dy) = (1 << random.below(3), 1 << random.below(3));
+    let on_grid = Rect {
+        x0: tile.x0.div_ceil(dx),
+        y0: tile.y0.div_ceil(dy),
+        x1: tile.x1.div_ceil(dx),
+        y1: tile.y1.div_ceil(dy),
+    };
+    let num_decomp = random.below(4);
+    let resolutions = (0..=num_decomp)
+        .map(|r| {
+            let rect = resolution_rect(on_grid, num_decomp, r);
+            let (ppx, ppy) = (random.below(4), random.below(4));
+            let (precincts_across, precincts_down) = precinct_count(rect, ppx, ppy);
+            PiResolution {
+                x0: rect.x0,
+                y0: rect.y0,
+                ppx,
+                ppy,
+                precincts_across,
+                precincts_down,
+            }
+        })
+        .collect();
+    PiComponent {
+        dx,
+        dy,
+        resolutions,
     }
+}
 
-    fn component(&mut self, tile: Rect) -> PiComponent {
-        let (dx, dy) = (1 << self.below(3), 1 << self.below(3));
-        let on_grid = Rect {
-            x0: tile.x0.div_ceil(dx),
-            y0: tile.y0.div_ceil(dy),
-            x1: tile.x1.div_ceil(dx),
-            y1: tile.y1.div_ceil(dy),
-        };
-        let num_decomp = self.below(4);
-        let resolutions = (0..=num_decomp)
-            .map(|r| {
-                let rect = resolution_rect(on_grid, num_decomp, r);
-                let (ppx, ppy) = (self.below(4), self.below(4));
-                let (precincts_across, precincts_down) = precinct_count(rect, ppx, ppy);
-                PiResolution {
-                    x0: rect.x0,
-                    y0: rect.y0,
-                    ppx,
-                    ppy,
-                    precincts_across,
-                    precincts_down,
-                }
-            })
-            .collect();
-        PiComponent {
-            dx,
-            dy,
-            resolutions,
-        }
-    }
-
-    fn volume(&mut self, layers: u32) -> Progression {
-        let order = [
-            ProgOrder::Lrcp,
-            ProgOrder::Rlcp,
-            ProgOrder::Rpcl,
-            ProgOrder::Pcrl,
-            ProgOrder::Cprl,
-        ][self.below(5) as usize];
-        let (res_start, comp_start) = (self.below(3), self.below(3));
-        Progression {
-            order,
-            layer_end: self.below(layers + 4),
-            res_start,
-            res_end: res_start + self.below(5),
-            comp_start,
-            comp_end: comp_start + self.below(5),
-        }
+fn random_volume(random: &mut Random, layers: u32) -> Progression {
+    let order = [
+        ProgOrder::Lrcp,
+        ProgOrder::Rlcp,
+        ProgOrder::Rpcl,
+        ProgOrder::Pcrl,
+        ProgOrder::Cprl,
+    ][random.below(5) as usize];
+    let (res_start, comp_start) = (random.below(3), random.below(3));
+    Progression {
+        order,
+        layer_end: random.below(layers + 4),
+        res_start,
+        res_end: res_start + random.below(5),
+        comp_start,
+        comp_end: comp_start + random.below(5),
     }
 }
 
@@ -558,11 +551,11 @@ fn random_volumes_give_the_packets_the_loops_of_b_12_1_give() {
             y1: y0 + 1 + random.below(12),
         };
         let comps: Vec<_> = (0..1 + random.below(4))
-            .map(|_| random.component(tile))
+            .map(|_| random_component(&mut random, tile))
             .collect();
         let layers = 1 + random.below(4);
         let progressions: Vec<_> = (0..1 + random.below(6))
-            .map(|_| random.volume(layers))
+            .map(|_| random_volume(&mut random, layers))
             .collect();
         let mut budget = Budget::new(u64::MAX);
         let order = PacketOrder::new(&progressions, layers, &comps, &mut budget).unwrap();

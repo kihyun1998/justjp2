@@ -190,6 +190,18 @@ fn decode_stops_at_the_threshold_and_resumes() {
 }
 
 #[test]
+fn a_leaf_below_an_unknown_node_reads_no_bit_of_its_own() {
+    let data = [0b0011_0100];
+    let mut bio = BioReader::new(&data);
+    let mut tree = TgtTree::create(2, 1);
+
+    assert_eq!(tree.decode(&mut bio, 0, 0, 2).unwrap(), None);
+    assert_eq!(tree.decode(&mut bio, 1, 0, 2).unwrap(), None);
+    assert_eq!(tree.decode(&mut bio, 0, 0, 4).unwrap(), Some(2));
+    assert_eq!(tree.decode(&mut bio, 1, 0, 4).unwrap(), Some(3));
+}
+
+#[test]
 fn create_with_a_zero_dimension_has_a_root() {
     let tree = TgtTree::create(0, 3);
     assert_eq!(tree.num_levels(), 3);

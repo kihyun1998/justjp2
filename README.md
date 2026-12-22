@@ -81,12 +81,13 @@ tile-component's sample buffers, the wavelet transform's working buffers, its
 coding parameters with its precinct sizes, its quantization step sizes and
 its records of resolutions and sub-bands; each precinct's records, and the
 code-block records and the two tag trees of each of its sub-bands; each
-code-block's codeword segment lengths, which the packet headers give; each
-tile's list of packets in progression order, and what orders them; the block
-decoder's workspace, kept for the whole decode and reallocated only when a
-code-block does not fit it; and, for a JP2 file, each channel its palette and
-component mapping make, but for a component's last direct use, which takes the
-component's samples rather than a copy.
+code-block's codeword segment lengths, which the packet headers give, and the
+list of the code-blocks a header first reaches; each tile's list of packets in
+progression order, and what orders them; the block decoder's workspace, kept
+for the whole decode and reallocated only when a code-block does not fit it;
+and, for a JP2 file, each channel its palette and component mapping make, but
+for a component's last direct use, which takes the component's samples rather
+than a copy.
 Counted too is what the decoder builds or copies from the input: each marker
 segment it keeps and the lists that hold them; each tile's packet data and
 packed packet headers, and each code-block's coded bytes, counted at their
@@ -113,23 +114,23 @@ code-blocks, fewer where precincts cut code-blocks small. Measured with
 `cargo test --release --test allocation_bound -- --nocapture`:
 
 - irreversible, with 4×4 code-blocks, the most per sample where no precinct
-  or tile cuts a code-block smaller: 26.5 bytes per sample, so the default
-  takes an image of 2^28 samples (7.1 × 10^9 bytes counted);
+  or tile cuts a code-block smaller: 27.0 bytes per sample, so the default
+  takes an image of 2^28 samples (7.2 × 10^9 bytes counted);
 - with 64×64 code-blocks and five levels: 20.0 bytes per sample
   irreversible and 8.0 reversible, so the default takes about 4.3 × 10^8 and
   1.07 × 10^9 samples;
-- irreversible, with a precinct, and so a code-block, per sample: 365 bytes
-  per sample, so the default takes about 2.4 × 10^7 samples of such a stream;
-- the reference fixtures count 13.7 to 79.4 bytes per sample; at its peak
+- irreversible, with a precinct, and so a code-block, per sample: 373 bytes
+  per sample, so the default takes about 2.3 × 10^7 samples of such a stream;
+- the reference fixtures count 13.7 to 80.5 bytes per sample; at its peak
   each holds no more than it counts, and over the whole decode it allocates
   less than 16 KiB more, beside its uncounted copies of input bytes (the
   most: 5 043 bytes from 5 867 bytes of input), freed before the peak;
-- a 4 194 304 × 1 stream with one transform level peaks at 108 681 191
-  bytes against 108 684 403 counted (reversible), and at 142 235 675 bytes
-  against 159 016 103 counted (irreversible);
+- a 4 194 304 × 1 stream with one transform level peaks at 109 205 479
+  bytes against 109 208 691 counted (reversible), and at 142 759 963 bytes
+  against 159 540 391 counted (irreversible);
 - a 2048 × 2048 stream with 4×4 code-blocks and no transform levels
-  allocates within 16 bytes of its count, and peaks at 60.8 MB against
-  60.8 MB counted (reversible) and 94.4 MB against 111.2 MB (irreversible);
+  allocates within 16 bytes of its count, and peaks at 62.9 MB against
+  62.9 MB counted (reversible) and 96.5 MB against 113.2 MB (irreversible);
 - a stream of 1 024 components, 33 resolutions and 16 tiles, decoded at
   `reduce` 32 so that no transform runs, allocates 16 bytes more than it
   counts from 37 248 bytes of input;

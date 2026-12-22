@@ -15,6 +15,10 @@
 //! read from them, its EPH marker with it, and the body, with its SOP marker
 //! segment, from the tile data.
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+use std::num::NonZeroU32;
+
 use crate::bio::BioReader;
 use crate::budget::{grow, Budget};
 use crate::error::{Jp2Error, Result};
@@ -43,6 +47,8 @@ pub struct CodeBlock {
     /// segment left open by one packet goes on in the next.
     pub segments: Vec<usize>,
     body_len: usize,
+    next_to_read: Option<NonZeroU32>,
+    inclusion_level: u8,
 }
 
 impl Default for CodeBlock {
@@ -55,7 +61,50 @@ impl Default for CodeBlock {
             data: Vec::new(),
             segments: Vec::new(),
             body_len: 0,
+            next_to_read: None,
+            inclusion_level: 0,
         }
+    }
+}
+
+impl CodeBlock {
+    fn read_contribution(
+        &mut self,
+        bio: &mut BioReader,
+        style: CblkStyle,
+        budget: &mut Budget,
+    ) -> Result<()> {
+        let passes = read_num_passes(bio)?;
+        while bio.read(1)? == 1 {
+            self.lblock = self.lblock.saturating_add(1);
+        }
+
+        let first = self.num_passes;
+        let end = first.saturating_add(passes);
+        let ends_piece = |pass: u32| pass + 1 == end || style.terminates_after(pass);
+        let mut open = first > 0 && !style.terminates_after(first - 1) && !self.segments.is_empty();
+        let pieces = (first..end).filter(|&pass| ends_piece(pass)).count();
+        grow(&mut self.segments, pieces - usize::from(open), budget)?;
+        let mut segment_start = first;
+        for pass in (first..end).filter(|&pass| ends_piece(pass)) {
+            let count = pass + 1 - segment_start;
+            let bits = self.lblock.saturating_add(31 - count.leading_zeros());
+            if bits > 32 {
+                return Err(Jp2Error::InvalidData(format!(
+                    "code-block length field of {bits} bits"
+                )));
+            }
+            let length = bio.read(bits)? as usize;
+            match self.segments.last_mut() {
+                Some(last) if open => *last = last.saturating_add(length),
+                _ => self.segments.push(length),
+            }
+            self.body_len = self.body_len.saturating_add(length);
+            open = false;
+            segment_start = pass + 1;
+        }
+        self.num_passes = end;
+        Ok(())
     }
 }
 
@@ -83,13 +132,93 @@ impl PrecinctBand {
     pub fn new(width: u32, height: u32, budget: &mut Budget) -> Result<Self> {
         budget.charge::<CodeBlock>(u64::from(width) * u64::from(height))?;
         budget.charge_bytes(2 * TgtTree::heap_bytes(width, height))?;
+        let inclusion = TgtTree::create(width, height);
+        let mut blocks = vec![CodeBlock::default(); width as usize * height as usize];
+        if let Some(first) = blocks.first_mut() {
+            first.inclusion_level = (inclusion.num_levels() - 1) as u8;
+        }
         Ok(Self {
             width,
             height,
-            blocks: vec![CodeBlock::default(); width as usize * height as usize],
-            inclusion: TgtTree::create(width, height),
+            blocks,
+            inclusion,
             zero_bitplanes: TgtTree::create(width, height),
         })
+    }
+
+    fn first_to_read(&self) -> Option<u32> {
+        (!self.blocks.is_empty()).then_some(0)
+    }
+
+    fn read_first_inclusion(
+        &mut self,
+        bio: &mut BioReader,
+        index: u32,
+        threshold: i32,
+        found: &mut FoundBlocks,
+        budget: &mut Budget,
+    ) -> Result<bool> {
+        let (x, y) = (index % self.width, index / self.width);
+        let mut level = self.blocks[index as usize].inclusion_level;
+        let mut least = self.inclusion.parent_value(level.into(), x, y).unwrap_or(0);
+        loop {
+            budget.count_work(1);
+            let node = self
+                .inclusion
+                .decode_node(bio, level.into(), x, y, least, threshold)?;
+            let Some(value) = node else {
+                return Ok(false);
+            };
+            least = value;
+            let Some(below) = level.checked_sub(1) else {
+                return Ok(true);
+            };
+            level = below;
+            self.blocks[index as usize].inclusion_level = below;
+            let half = 1 << below;
+            for (x, y) in [(x + half, y), (x, y + half), (x + half, y + half)] {
+                if x < self.width && y < self.height {
+                    let child = y * self.width + x;
+                    self.blocks[child as usize].inclusion_level = below;
+                    found.push(child, budget)?;
+                }
+            }
+        }
+    }
+
+    fn advance(&mut self, index: u32, found: &mut FoundBlocks) -> Option<u32> {
+        let linked = self.blocks[index as usize].next_to_read;
+        let Some(first) = found.pop_before(linked) else {
+            return linked.map(NonZeroU32::get);
+        };
+        self.blocks[index as usize].next_to_read = NonZeroU32::new(first);
+        self.blocks[first as usize].next_to_read = linked;
+        Some(first)
+    }
+}
+
+#[derive(Default)]
+struct FoundBlocks(BinaryHeap<Reverse<u32>>);
+
+impl FoundBlocks {
+    fn push(&mut self, index: u32, budget: &mut Budget) -> Result<()> {
+        if self.0.len() == self.0.capacity() {
+            let mut grown = std::mem::take(&mut self.0).into_vec();
+            grow(&mut grown, 1, budget)?;
+            self.0 = grown.into();
+        }
+        self.0.push(Reverse(index));
+        budget.count_work(u64::from(self.0.len().ilog2()) + 1);
+        Ok(())
+    }
+
+    fn pop_before(&mut self, linked: Option<NonZeroU32>) -> Option<u32> {
+        let &Reverse(first) = self.0.peek()?;
+        if linked.is_some_and(|linked| linked.get() < first) {
+            return None;
+        }
+        self.0.pop();
+        Some(first)
     }
 }
 
@@ -118,16 +247,18 @@ impl Default for PacketSyntax {
 /// carries to `bands`: the precinct's sub-bands in packet order (LL alone at
 /// resolution 0; HL, LH, HH above it).
 ///
-/// The segment lengths and the bytes it adds to each code-block are charged
-/// to `budget` as their storage grows, each growth at its whole new capacity.
+/// The segment lengths and the bytes it adds to each code-block, and the list
+/// of the code-blocks its header first reaches in the inclusion tag tree, are
+/// charged to `budget` as their storage grows, each growth at its whole new
+/// capacity.
 ///
 /// Returns the number of bytes the packet takes.
 ///
 /// # Errors
 /// `OutOfBounds` when the header runs past `data`; `InvalidData` when a body
 /// does, when a required EPH marker is missing, or when a header field is
-/// outside what T.800 allows; `LimitExceeded` when `budget` cannot take the
-/// segment lengths or the bytes.
+/// outside what T.800 allows; `LimitExceeded` when `budget` cannot take what
+/// the packet is charged.
 pub fn read_packet(
     data: &[u8],
     layer: u32,
@@ -136,8 +267,8 @@ pub fn read_packet(
     budget: &mut Budget,
 ) -> Result<usize> {
     let start = skip_sop(data, syntax)?;
-    let header_len = read_header(&data[start..], layer, bands, syntax, budget)?;
-    read_bodies(data, start + header_len, bands, budget)
+    let header = read_header(&data[start..], layer, bands, syntax, budget)?;
+    read_bodies(data, start + header.len, header.has_bodies, bands, budget)
 }
 
 /// Read one packet of layer `layer` whose header was moved out of the tile
@@ -153,7 +284,7 @@ pub fn read_packet(
 /// `OutOfBounds` when the header runs past `headers`; `InvalidData` when a
 /// body runs past `body`, when a required EPH marker is missing, or when a
 /// header field is outside what T.800 allows; `LimitExceeded` when `budget`
-/// cannot take the segment lengths or the bytes.
+/// cannot take what the packet is charged.
 pub fn read_packed_packet(
     headers: &[u8],
     body: &[u8],
@@ -162,10 +293,10 @@ pub fn read_packed_packet(
     syntax: PacketSyntax,
     budget: &mut Budget,
 ) -> Result<(usize, usize)> {
-    let header_len = read_header(headers, layer, bands, syntax, budget)?;
+    let header = read_header(headers, layer, bands, syntax, budget)?;
     let start = skip_sop(body, syntax)?;
-    let end = read_bodies(body, start, bands, budget)?;
-    Ok((header_len, end))
+    let end = read_bodies(body, start, header.has_bodies, bands, budget)?;
+    Ok((header.len, end))
 }
 
 fn skip_sop(data: &[u8], syntax: PacketSyntax) -> Result<usize> {
@@ -180,76 +311,51 @@ fn skip_sop(data: &[u8], syntax: PacketSyntax) -> Result<usize> {
     Ok(6)
 }
 
+struct PacketHeader {
+    len: usize,
+    has_bodies: bool,
+}
+
 fn read_header(
     data: &[u8],
     layer: u32,
     bands: &mut [PrecinctBand],
     syntax: PacketSyntax,
     budget: &mut Budget,
-) -> Result<usize> {
+) -> Result<PacketHeader> {
     let mut bio = BioReader::new(data);
 
-    if bio.read(1)? == 1 {
+    let has_bodies = bio.read(1)? == 1;
+    if has_bodies {
         let threshold = i32::try_from(layer)
             .ok()
             .and_then(|l| l.checked_add(1))
             .ok_or_else(|| Jp2Error::InvalidData(format!("layer {layer} out of range")))?;
 
+        let mut found = FoundBlocks::default();
         for band in bands.iter_mut() {
-            for y in 0..band.height {
-                for x in 0..band.width {
-                    let index = (y * band.width + x) as usize;
-                    let block = &mut band.blocks[index];
-
-                    let included = if block.included {
-                        bio.read(1)? == 1
-                    } else {
-                        band.inclusion.decode(&mut bio, x, y, threshold)?.is_some()
-                    };
-                    if !included {
-                        continue;
-                    }
-
-                    if !block.included {
-                        block.zero_bitplanes =
-                            read_zero_bitplanes(&mut band.zero_bitplanes, &mut bio, x, y)?;
-                        block.included = true;
-                    }
-
-                    let passes = read_num_passes(&mut bio)?;
-                    while bio.read(1)? == 1 {
-                        block.lblock = block.lblock.saturating_add(1);
-                    }
-
-                    let first = block.num_passes;
-                    let end = first.saturating_add(passes);
-                    let style = syntax.cblk_style;
-                    let ends_piece = |pass: u32| pass + 1 == end || style.terminates_after(pass);
-                    let mut open = first > 0
-                        && !style.terminates_after(first - 1)
-                        && !block.segments.is_empty();
-                    let pieces = (first..end).filter(|&pass| ends_piece(pass)).count();
-                    grow(&mut block.segments, pieces - usize::from(open), budget)?;
-                    let mut segment_start = first;
-                    for pass in (first..end).filter(|&pass| ends_piece(pass)) {
-                        let count = pass + 1 - segment_start;
-                        let bits = block.lblock.saturating_add(31 - count.leading_zeros());
-                        if bits > 32 {
-                            return Err(Jp2Error::InvalidData(format!(
-                                "code-block length field of {bits} bits"
-                            )));
-                        }
-                        let length = bio.read(bits)? as usize;
-                        match block.segments.last_mut() {
-                            Some(last) if open => *last = last.saturating_add(length),
-                            _ => block.segments.push(length),
-                        }
-                        block.body_len = block.body_len.saturating_add(length);
-                        open = false;
-                        segment_start = pass + 1;
-                    }
-                    block.num_passes = end;
+            let mut next = band.first_to_read();
+            while let Some(index) = next {
+                budget.count_work(1);
+                let included = if band.blocks[index as usize].included {
+                    bio.read(1)? == 1
+                } else {
+                    band.read_first_inclusion(&mut bio, index, threshold, &mut found, budget)?
+                };
+                next = band.advance(index, &mut found);
+                if !included {
+                    continue;
                 }
+
+                let block = &mut band.blocks[index as usize];
+                if !block.included {
+                    let (x, y) = (index % band.width, index / band.width);
+                    budget.count_work(band.zero_bitplanes.num_levels() as u64);
+                    block.zero_bitplanes =
+                        read_zero_bitplanes(&mut band.zero_bitplanes, &mut bio, x, y)?;
+                    block.included = true;
+                }
+                block.read_contribution(&mut bio, syntax.cblk_style, budget)?;
             }
         }
     }
@@ -264,44 +370,53 @@ fn read_header(
         }
         pos += 2;
     }
-    Ok(pos)
+    Ok(PacketHeader {
+        len: pos,
+        has_bodies,
+    })
 }
 
 fn read_bodies(
     data: &[u8],
     mut pos: usize,
+    has_bodies: bool,
     bands: &mut [PrecinctBand],
     budget: &mut Budget,
 ) -> Result<usize> {
-    for block in bands.iter_mut().flat_map(|band| &mut band.blocks) {
-        let length = std::mem::take(&mut block.body_len);
-        if length == 0 {
-            continue;
+    if !has_bodies {
+        return Ok(pos);
+    }
+    for band in bands {
+        let mut next = band.first_to_read();
+        while let Some(index) = next {
+            budget.count_work(1);
+            let block = &mut band.blocks[index as usize];
+            next = block.next_to_read.map(NonZeroU32::get);
+            let length = std::mem::take(&mut block.body_len);
+            if length == 0 {
+                continue;
+            }
+            let end = pos
+                .checked_add(length)
+                .filter(|&end| end <= data.len())
+                .ok_or_else(|| {
+                    Jp2Error::InvalidData(format!(
+                        "code-block contribution of {length} bytes runs past the tile data"
+                    ))
+                })?;
+            grow(&mut block.data, length, budget)?;
+            block.data.extend_from_slice(&data[pos..end]);
+            pos = end;
         }
-        let end = pos
-            .checked_add(length)
-            .filter(|&end| end <= data.len())
-            .ok_or_else(|| {
-                Jp2Error::InvalidData(format!(
-                    "code-block contribution of {length} bytes runs past the tile data"
-                ))
-            })?;
-        grow(&mut block.data, length, budget)?;
-        block.data.extend_from_slice(&data[pos..end]);
-        pos = end;
     }
     Ok(pos)
 }
 
 fn read_zero_bitplanes(tree: &mut TgtTree, bio: &mut BioReader, x: u32, y: u32) -> Result<u32> {
-    for threshold in 1..=MAX_ZERO_BITPLANES + 1 {
-        if let Some(value) = tree.decode(bio, x, y, threshold)? {
-            return Ok(value as u32);
-        }
-    }
-    Err(Jp2Error::InvalidData(format!(
-        "more than {MAX_ZERO_BITPLANES} zero bit-planes"
-    )))
+    let value = tree.decode(bio, x, y, MAX_ZERO_BITPLANES + 1)?;
+    value.map(|value| value as u32).ok_or_else(|| {
+        Jp2Error::InvalidData(format!("more than {MAX_ZERO_BITPLANES} zero bit-planes"))
+    })
 }
 
 /// The number of coding passes a block adds to a packet (Table B.4).

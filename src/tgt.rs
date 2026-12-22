@@ -159,39 +159,46 @@ impl TgtTree {
         leaf_v: u32,
         threshold: i32,
     ) -> Result<Option<i32>> {
-        let mut low = 0i32;
+        let mut least = 0;
         for level in (0..self.levels.len()).rev() {
-            let idx = self.ancestor_index(level, leaf_h, leaf_v);
-            let node = &self.nodes[idx];
-            if node.known {
-                low = node.value;
-                continue;
-            }
-
-            let node_low = std::cmp::max(low, node.low);
-
-            let mut current = node_low;
-            while current < threshold {
-                let bit = bio.getbit()?;
-                if bit == 1 {
-                    let node = &mut self.nodes[idx];
-                    node.value = current;
-                    node.known = true;
-                    node.low = current;
-                    low = current;
-                    break;
-                }
-                current += 1;
-            }
-
-            if !self.nodes[idx].known {
-                self.nodes[idx].low = current;
-                low = current;
+            match self.decode_node(bio, level, leaf_h, leaf_v, least, threshold)? {
+                Some(value) => least = value,
+                None => return Ok(None),
             }
         }
+        Ok(Some(least))
+    }
 
-        let leaf = &self.nodes[self.node_index(0, leaf_h, leaf_v)];
-        Ok(leaf.known.then_some(leaf.value))
+    pub(crate) fn parent_value(&self, level: usize, leaf_h: u32, leaf_v: u32) -> Option<i32> {
+        let parent = level + 1;
+        (parent < self.levels.len())
+            .then(|| self.nodes[self.ancestor_index(parent, leaf_h, leaf_v)].value)
+    }
+
+    pub(crate) fn decode_node(
+        &mut self,
+        bio: &mut BioReader,
+        level: usize,
+        leaf_h: u32,
+        leaf_v: u32,
+        least: i32,
+        threshold: i32,
+    ) -> Result<Option<i32>> {
+        let idx = self.ancestor_index(level, leaf_h, leaf_v);
+        let node = &mut self.nodes[idx];
+        if node.known {
+            return Ok(Some(node.value));
+        }
+        node.low = node.low.max(least);
+        while node.low < threshold {
+            if bio.getbit()? == 1 {
+                node.value = node.low;
+                node.known = true;
+                return Ok(Some(node.value));
+            }
+            node.low += 1;
+        }
+        Ok(None)
     }
 
     fn node_index(&self, level: usize, h: u32, v: u32) -> usize {

@@ -1105,9 +1105,12 @@ fn read_tile_parts(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bio::BioWriter;
     use crate::stream::VecWriter;
+    use crate::tgt::TgtTree;
 
     const STEPS_PER_BYTE: u64 = 1;
+    const STEPS_PER_PACKET_BIT: u64 = 2;
     const ORDERS: [u8; 5] = [0, 1, 2, 3, 4];
 
     #[derive(Clone, Copy)]
@@ -1124,6 +1127,34 @@ mod tests {
         layers: u16,
         num_decomp: u8,
         volumes: Vec<Volume>,
+        tile: Tile,
+        packets: Vec<u8>,
+    }
+
+    struct Tile {
+        x_offset: u32,
+        width: u32,
+        height: u32,
+        cblk_exp: u8,
+    }
+
+    impl Default for Stream {
+        fn default() -> Self {
+            Self {
+                tiles: 1,
+                subsampling: vec![1],
+                layers: 1,
+                num_decomp: 0,
+                volumes: vec![],
+                tile: Tile {
+                    x_offset: 1,
+                    width: 2,
+                    height: 1,
+                    cblk_exp: 4,
+                },
+                packets: vec![],
+            }
+        }
     }
 
     impl Stream {
@@ -1135,12 +1166,12 @@ mod tests {
                 &mut out,
                 &SizMarker {
                     profile: 0,
-                    width: 2 * u32::from(self.tiles),
-                    height: 1,
-                    x_offset: 1,
+                    width: self.tile.width * u32::from(self.tiles),
+                    height: self.tile.height,
+                    x_offset: self.tile.x_offset,
                     y_offset: 0,
-                    tile_width: 2,
-                    tile_height: 1,
+                    tile_width: self.tile.width,
+                    tile_height: self.tile.height,
                     tile_x_offset: 0,
                     tile_y_offset: 0,
                     num_comps,
@@ -1164,8 +1195,8 @@ mod tests {
                     mct: 0,
                     style: ComponentStyle {
                         num_decomp: self.num_decomp,
-                        cblk_width_exp: 4,
-                        cblk_height_exp: 4,
+                        cblk_width_exp: self.tile.cblk_exp,
+                        cblk_height_exp: self.tile.cblk_exp,
                         cblk_style: 0,
                         transform: 1,
                         precinct_sizes: vec![],
@@ -1187,12 +1218,13 @@ mod tests {
                     &mut out,
                     &SotMarker {
                         tile_index,
-                        tile_part_len: 14,
+                        tile_part_len: 14 + self.packets.len() as u32,
                         tile_part_no: 0,
                         num_tile_parts: 1,
                     },
                 );
                 out.write_u16_be(SOD);
+                out.write_bytes(&self.packets);
             }
             out.write_u16_be(EOC);
             out.into_vec()
@@ -1221,7 +1253,7 @@ mod tests {
         }
     }
 
-    fn assert_work_is_bounded(what: &str, stream: &Stream) {
+    fn assert_work_is_bounded(what: &str, stream: &Stream) -> u64 {
         let data = stream.bytes();
         let mut budget = Budget::new(DEFAULT_LIMIT);
         j2k_decode_with_budget(&data, 0, &mut budget).unwrap();
@@ -1234,9 +1266,120 @@ mod tests {
             work as f64 / bytes as f64
         );
         assert!(work > 0, "{what}: no work counted");
+        let packet_bits = 8 * stream.packets.len() as u64;
         assert!(
-            work <= STEPS_PER_BYTE * bytes,
-            "{what}: {work} steps for {bytes} bytes"
+            work <= STEPS_PER_BYTE * bytes + STEPS_PER_PACKET_BIT * packet_bits,
+            "{what}: {work} steps for {bytes} bytes, {packet_bits} bits of them in packets"
+        );
+        work
+    }
+
+    fn one_precinct(blocks_across: u32, layers: u16, packets: Vec<u8>) -> Stream {
+        Stream {
+            layers,
+            tile: Tile {
+                x_offset: 0,
+                width: 4 * blocks_across,
+                height: 4 * blocks_across,
+                cblk_exp: 0,
+            },
+            packets,
+            ..Stream::default()
+        }
+    }
+
+    fn packets_of_empty_contributions(
+        blocks_across: u32,
+        layers: u16,
+        first_layer: impl Fn(u32, u32) -> i32,
+    ) -> Vec<u8> {
+        let mut inclusion = TgtTree::create(blocks_across, blocks_across);
+        let mut zero_bitplanes = TgtTree::create(blocks_across, blocks_across);
+        let blocks: Vec<_> = (0..blocks_across)
+            .flat_map(|y| (0..blocks_across).map(move |x| (x, y)))
+            .collect();
+        for &(x, y) in &blocks {
+            inclusion.setvalue(x, y, first_layer(x, y));
+        }
+        let mut packets = Vec::new();
+        for layer in 0..i32::from(layers) {
+            let mut header = BioWriter::new();
+            header.putbit(1);
+            for &(x, y) in &blocks {
+                if first_layer(x, y) < layer {
+                    header.putbit(0);
+                    continue;
+                }
+                inclusion.encode(&mut header, x, y, layer + 1);
+                if first_layer(x, y) == layer {
+                    zero_bitplanes.encode(&mut header, x, y, 1);
+                    header.write(0, 5);
+                }
+            }
+            header.flush().unwrap();
+            packets.extend(header.into_vec());
+        }
+        packets
+    }
+
+    #[test]
+    fn many_layers_of_empty_packets_take_bounded_work() {
+        assert_work_is_bounded(
+            "65 535 empty packets over 16 384 code-blocks",
+            &one_precinct(128, 65_535, vec![0x00; 65_535]),
+        );
+    }
+
+    #[test]
+    fn many_layers_of_packets_that_include_no_block_take_bounded_work() {
+        assert_work_is_bounded(
+            "65 535 packets that include none of 16 384 code-blocks",
+            &one_precinct(128, 65_535, vec![0x80; 65_535]),
+        );
+    }
+
+    #[test]
+    fn many_layers_of_empty_packets_over_included_blocks_take_bounded_work() {
+        let mut packets = packets_of_empty_contributions(128, 1, |_, _| 0);
+        packets.extend(vec![0x00; 65_534]);
+        assert_work_is_bounded(
+            "65 534 empty packets over 16 384 included code-blocks",
+            &one_precinct(128, 65_535, packets),
+        );
+    }
+
+    #[test]
+    fn included_blocks_take_a_step_for_each_bit_in_the_header_and_in_the_body() {
+        let work = assert_work_is_bounded(
+            "1 024 code-blocks included in the first of 1 024 layers",
+            &one_precinct(32, 1024, packets_of_empty_contributions(32, 1024, |_, _| 0)),
+        );
+        assert!(work >= 2 * 1024 * 1023, "{work} steps");
+    }
+
+    #[test]
+    fn a_block_first_included_in_each_layer_takes_bounded_work() {
+        let first_layer = |x, y| ((y * 32 + x) * 389 % 1024) as i32;
+        assert_work_is_bounded(
+            "1 024 code-blocks, one more included in each layer",
+            &one_precinct(
+                32,
+                1024,
+                packets_of_empty_contributions(32, 1024, first_layer),
+            ),
+        );
+    }
+
+    #[test]
+    fn one_included_block_among_many_takes_bounded_work() {
+        let first_layer = |x, y| if (x, y) == (127, 127) { 0 } else { 200 };
+        assert_work_is_bounded(
+            "200 layers, one of 16 384 code-blocks included in the first",
+            &one_precinct(
+                128,
+                200,
+                packets_of_empty_contributions(128, 200, first_layer),
+            ),
         );
     }
 
@@ -1250,6 +1393,7 @@ mod tests {
                 layers: 65_535,
                 num_decomp: 0,
                 volumes: vec![],
+                ..Stream::default()
             },
         );
     }
@@ -1275,6 +1419,7 @@ mod tests {
                     layers: 65_535,
                     num_decomp: 0,
                     volumes,
+                    ..Stream::default()
                 },
             );
         }
@@ -1299,6 +1444,7 @@ mod tests {
                         };
                         7281
                     ],
+                    ..Stream::default()
                 },
             );
         }
@@ -1323,6 +1469,7 @@ mod tests {
                     layers: 1,
                     num_decomp: 1,
                     volumes,
+                    ..Stream::default()
                 },
             );
         }
@@ -1346,6 +1493,7 @@ mod tests {
                             order,
                         })
                         .collect(),
+                    ..Stream::default()
                 },
             );
         }
@@ -1370,6 +1518,7 @@ mod tests {
                     layers: 9361,
                     num_decomp: 0,
                     volumes,
+                    ..Stream::default()
                 },
             );
         }
@@ -1388,6 +1537,7 @@ mod tests {
                 comp: (0, 1),
                 order: 0,
             }],
+            ..Stream::default()
         };
         let mut decoded = Budget::new(1 << 20);
         j2k_decode_with_budget(&stream.bytes(), 0, &mut decoded).unwrap();

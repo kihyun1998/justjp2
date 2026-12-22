@@ -1195,11 +1195,11 @@ fn segment_lengths_are_counted_when_their_segments_are_empty() {
     }
 }
 
-fn one_byte_per_block(side: u32, layers: u32) -> Vec<Vec<u8>> {
-    let mut inclusion = TgtTree::create(side, side);
-    let mut zero_bitplanes = TgtTree::create(side, side);
-    for y in 0..side {
-        for x in 0..side {
+fn one_byte_per_block(width: u32, height: u32, layers: u32) -> Vec<Vec<u8>> {
+    let mut inclusion = TgtTree::create(width, height);
+    let mut zero_bitplanes = TgtTree::create(width, height);
+    for y in 0..height {
+        for x in 0..width {
             inclusion.setvalue(x, y, 0);
             zero_bitplanes.setvalue(x, y, 0);
         }
@@ -1208,8 +1208,8 @@ fn one_byte_per_block(side: u32, layers: u32) -> Vec<Vec<u8>> {
         .map(|layer| {
             let mut w = BioWriter::new();
             w.write(1, 1);
-            for y in 0..side {
-                for x in 0..side {
+            for y in 0..height {
+                for x in 0..width {
                     if layer == 0 {
                         inclusion.encode(&mut w, x, y, 1);
                         zero_bitplanes.encode(&mut w, x, y, 1);
@@ -1223,7 +1223,7 @@ fn one_byte_per_block(side: u32, layers: u32) -> Vec<Vec<u8>> {
             }
             w.flush().unwrap();
             let mut packet = w.into_vec();
-            packet.extend(vec![0x11; (side * side) as usize]);
+            packet.extend(vec![0x11; (width * height) as usize]);
             packet
         })
         .collect()
@@ -1277,7 +1277,7 @@ fn a_long_code_block_is_held_once_beside_the_count() {
 #[test]
 fn coded_bytes_are_held_at_the_size_counted() {
     for layers in [1, 9] {
-        let packets = one_byte_per_block(64, layers);
+        let packets = one_byte_per_block(64, 64, layers);
         let input: usize = packets.iter().map(Vec::len).sum();
         let mut bands = [PrecinctBand::new(64, 64, &mut Budget::new(u64::MAX)).unwrap()];
         let mut budget = Budget::new(u64::MAX);
@@ -1308,10 +1308,44 @@ fn coded_bytes_are_held_at_the_size_counted() {
 }
 
 #[test]
+fn the_code_blocks_a_header_first_reaches_are_counted() {
+    let (width, height) = (1 << 14, 2);
+    let packet = one_byte_per_block(width, height, 1).concat();
+    let mut bands = [PrecinctBand::new(width, height, &mut Budget::new(u64::MAX)).unwrap()];
+    let mut budget = Budget::new(u64::MAX);
+    let (_, total) = allocated_while(|| {
+        let read = read_packet(&packet, 0, &mut bands, PacketSyntax::default(), &mut budget);
+        assert_eq!(read.unwrap(), packet.len());
+    });
+    let used = budget.used();
+    eprintln!("{width}x{height} code-blocks first reached in one header: {used} bytes counted, {total} allocated");
+    assert!(
+        total as u64 <= used,
+        "{total} bytes allocated, more than the {used} counted"
+    );
+}
+
+#[test]
+fn the_sub_bands_of_a_packet_share_one_list_of_first_reached_code_blocks() {
+    let counted = |packet: &[u8], sub_bands: usize| {
+        let mut bands: Vec<_> = (0..sub_bands)
+            .map(|_| PrecinctBand::new(2, 2, &mut Budget::new(u64::MAX)).unwrap())
+            .collect();
+        let mut budget = Budget::new(u64::MAX);
+        let read = read_packet(packet, 0, &mut bands, PacketSyntax::default(), &mut budget);
+        assert_eq!(read.unwrap(), packet.len());
+        budget.used()
+    };
+    let one = counted(&[0b1100_0000], 1);
+    assert!(one > 0);
+    assert_eq!(counted(&[0b1100_0010, 0b0001_0000], 3), one);
+}
+
+#[test]
 fn a_stream_of_one_coded_byte_per_code_block_allocates_within_the_bytes_counted() {
     let side = 128;
     let blocks = u64::from(side * side);
-    let packet = one_byte_per_block(side, 1).concat();
+    let packet = one_byte_per_block(side, side, 1).concat();
     let data = codestream_shaped((4 * side, 4 * side, 0), 0, Vec::new(), true, &packet);
     let used = counted(&data, 0);
     let mut decoded = None;

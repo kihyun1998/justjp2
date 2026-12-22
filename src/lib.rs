@@ -126,7 +126,7 @@ impl Default for EncodeParams {
 /// smaller, it takes an image of 2^28 samples. At larger code-blocks it takes
 /// more: with 64×64 code-blocks and five levels, about 4.3 × 10^8 samples
 /// irreversible and 1.07 × 10^9 reversible. Where precincts cut code-blocks
-/// smaller it takes fewer: about 2.4 × 10^7 samples with a precinct per
+/// smaller it takes fewer: about 2.3 × 10^7 samples with a precinct per
 /// sample.
 pub const DEFAULT_LIMIT: u64 = 1 << 33;
 
@@ -168,19 +168,20 @@ pub fn decode_with_reduce(data: &[u8], reduce: u32) -> Result<Image> {
 /// resolutions and sub-bands; each precinct's records, and the
 /// code-block records and the two tag trees of each of its sub-bands;
 /// each code-block's codeword segment lengths, which the packet headers
-/// give; each tile's list of packets in progression order, and what
-/// orders them; the block decoder's workspace, kept for the whole decode
-/// and reallocated only when a code-block does not fit it; and, for a JP2
-/// file, each channel its palette and component mapping make. Counted too
-/// is what the decoder builds or copies from `data`: each marker segment
-/// it keeps and the lists that hold them; each tile's packet data and
-/// packed packet headers, and each code-block's coded bytes, counted at
-/// their whole new capacity each time they grow; and, for a JP2 file, its
-/// palette, component mapping and channel definitions, and the lists that
-/// apply the channel definition. Each is counted when it is allocated and
-/// not given back when it is freed, as the limit of
-/// [`justbig2`](https://github.com/kihyun1998/justbig2) is, so what a
-/// decode holds at once never exceeds the count by more than the
+/// give, and the list of the code-blocks a header first reaches; each
+/// tile's list of packets in progression order, and what orders them;
+/// the block decoder's workspace, kept for the whole decode and
+/// reallocated only when a code-block does not fit it; and, for a JP2
+/// file, each channel its palette and component mapping make. Counted
+/// too is what the decoder builds or copies from `data`: each marker
+/// segment it keeps and the lists that hold them; each tile's packet
+/// data and packed packet headers, and each code-block's coded bytes,
+/// counted at their whole new capacity each time they grow; and, for a
+/// JP2 file, its palette, component mapping and channel definitions,
+/// and the lists that apply the channel definition. Each is counted
+/// when it is allocated and not given back when it is freed, as the
+/// limit of [`justbig2`](https://github.com/kihyun1998/justbig2) is, so
+/// what a decode holds at once never exceeds the count by more than the
 /// uncounted part.
 ///
 /// Not counted: `data` itself, and three copies of it, each made once at

@@ -186,6 +186,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   under 1 ms. The packets and their order are the same. What orders them
   counts against the limit: the reference fixtures count 32 to 1 796 bytes
   more for it.
+- Reading a packet takes time in proportion to the bits of its header and the
+  code-blocks it adds to, where every packet went through every code-block of
+  its precinct and, unless it was empty, through the inclusion tag tree for
+  each. An 8 081-byte stream of 65 536 code-blocks and 8 000 layers whose
+  packets include no code-block took 24 to 62 s and takes under 20 ms. A
+  packet that first includes very many code-blocks takes longer to read: one
+  that includes all of 65 536 takes 1.2 to 1.5 times as long. What a packet
+  holds is read the same. Each code-block counts 8 bytes more against the
+  limit, and the list of the code-blocks a header first reaches is counted
+  too: the reference fixtures count 56 to 4 144 bytes more.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two

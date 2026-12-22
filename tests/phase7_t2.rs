@@ -1,9 +1,14 @@
 //! Packet header decoding against the examples and code tables of T.800 B.10.
-use justjp2::bio::BioReader;
+#[path = "common/random.rs"]
+mod random;
+
+use justjp2::bio::{BioReader, BioWriter};
 use justjp2::budget::Budget;
 use justjp2::t1::CblkStyle;
 use justjp2::t2::{read_num_passes, read_packet, PacketSyntax, PrecinctBand};
+use justjp2::tgt::TgtTree;
 use justjp2::Jp2Error;
+use random::Random;
 
 fn band(width: u32, height: u32) -> PrecinctBand {
     PrecinctBand::new(width, height, &mut unlimited()).unwrap()
@@ -247,5 +252,130 @@ fn zero_bit_planes_reach_the_largest_mb_plus_the_largest_roi_shift() {
     match read_plain(&with_body(&header, &[0xAA]), 0, &mut bands) {
         Err(Jp2Error::InvalidData(msg)) if msg.contains("more than 292 zero bit-planes") => {}
         other => panic!("expected InvalidData, got {other:?}"),
+    }
+}
+
+struct WrittenBlock {
+    first_layer: u32,
+    zero_bitplanes: u32,
+    num_passes: u32,
+    data: Vec<u8>,
+}
+
+struct WrittenBand {
+    width: u32,
+    height: u32,
+    blocks: Vec<WrittenBlock>,
+    inclusion: TgtTree,
+    zero_bitplanes: TgtTree,
+}
+
+impl WrittenBand {
+    fn new(random: &mut Random, layers: u32) -> Self {
+        let (width, height) = (random.below(10), random.below(10));
+        let mut inclusion = TgtTree::create(width, height);
+        let mut zero_bitplanes = TgtTree::create(width, height);
+        let mut blocks = Vec::new();
+        for y in 0..height {
+            for x in 0..width {
+                let block = WrittenBlock {
+                    first_layer: random.below(layers + 2),
+                    zero_bitplanes: random.below(6),
+                    num_passes: 0,
+                    data: Vec::new(),
+                };
+                inclusion.setvalue(x, y, block.first_layer as i32);
+                zero_bitplanes.setvalue(x, y, block.zero_bitplanes as i32);
+                blocks.push(block);
+            }
+        }
+        Self {
+            width,
+            height,
+            blocks,
+            inclusion,
+            zero_bitplanes,
+        }
+    }
+
+    fn write(&mut self, layer: u32, random: &mut Random, header: &mut BioWriter) -> Vec<u8> {
+        let mut body = Vec::new();
+        for y in 0..self.height {
+            for x in 0..self.width {
+                let block = &mut self.blocks[(y * self.width + x) as usize];
+                if block.first_layer < layer {
+                    let included = random.below(2);
+                    header.putbit(included);
+                    if included == 0 {
+                        continue;
+                    }
+                } else {
+                    self.inclusion.encode(header, x, y, layer as i32 + 1);
+                    if block.first_layer > layer {
+                        continue;
+                    }
+                    self.zero_bitplanes
+                        .encode(header, x, y, block.zero_bitplanes as i32 + 1);
+                }
+                let passes = 1 + random.below(5);
+                match passes {
+                    1 => header.write(0b0, 1),
+                    2 => header.write(0b10, 2),
+                    _ => header.write(0b1100 + passes - 3, 4),
+                }
+                header.putbit(0);
+                let length = random.below(8);
+                header.write(length, 3 + passes.ilog2());
+                let bytes: Vec<u8> = (0..length).map(|_| random.below(256) as u8).collect();
+                block.num_passes += passes;
+                block.data.extend(&bytes);
+                body.extend(bytes);
+            }
+        }
+        body
+    }
+}
+
+#[test]
+fn random_precincts_read_as_they_were_written_in_raster_order() {
+    const LAYERS: u32 = 7;
+    let mut random = Random(0x9E37_79B9_7F4A_7C15);
+    for case in 0..400 {
+        let mut written: Vec<_> = (0..1 + 2 * random.below(2))
+            .map(|_| WrittenBand::new(&mut random, LAYERS))
+            .collect();
+        let mut bands: Vec<_> = written.iter().map(|b| band(b.width, b.height)).collect();
+        for layer in 0..LAYERS {
+            let mut packet = vec![0x00];
+            if random.below(4) > 0
+                || written
+                    .iter()
+                    .flat_map(|b| &b.blocks)
+                    .any(|b| b.first_layer == layer)
+            {
+                let mut header = BioWriter::new();
+                header.putbit(1);
+                let bodies: Vec<_> = written
+                    .iter_mut()
+                    .map(|b| b.write(layer, &mut random, &mut header))
+                    .collect();
+                header.flush().unwrap();
+                packet = header.into_vec();
+                packet.extend(bodies.concat());
+            }
+            let read = read_plain(&packet, layer, &mut bands).unwrap();
+            assert_eq!(read, packet.len(), "case {case}, layer {layer}");
+        }
+        for (band, written) in bands.iter().zip(&written) {
+            for (block, written) in band.blocks.iter().zip(&written.blocks) {
+                let included = written.first_layer < LAYERS;
+                assert_eq!(block.included, included, "case {case}");
+                if included {
+                    assert_eq!(block.zero_bitplanes, written.zero_bitplanes, "case {case}");
+                }
+                assert_eq!(block.num_passes, written.num_passes, "case {case}");
+                assert_eq!(block.data, written.data, "case {case}");
+            }
+        }
     }
 }
