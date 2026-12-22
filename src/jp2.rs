@@ -279,81 +279,114 @@ fn define_channels(
     descriptions: &[ChannelDescription],
     budget: &mut Budget,
 ) -> Result<Vec<Component>> {
-    let n = components.len();
-    let colour = |d: &ChannelDescription| match d.association {
-        0 | 65535 => None,
-        a => Some(usize::from(a) - 1),
-    };
-    budget.charge::<Option<ChannelType>>(n as u64)?;
-    let mut types: Vec<Option<ChannelType>> = vec![None; n];
-    for d in descriptions {
-        let channel = usize::from(d.channel);
-        if channel >= n {
-            return Err(invalid(format!("cdef: channel {channel} of {n}")));
-        }
-        if let Some(c) = colour(d).filter(|&c| c >= n) {
-            return Err(invalid(format!("cdef: colour {} of {n} channels", c + 1)));
-        }
-        match types[channel] {
-            Some(t) if t != d.channel_type => {
-                return Err(Jp2Error::UnsupportedFeature(format!(
-                    "cdef: channel {channel} described as {t:?} and as {:?}",
-                    d.channel_type
-                )))
-            }
-            _ => types[channel] = Some(d.channel_type),
-        }
+    let types = described_types(components.len(), descriptions, budget)?;
+    check_one_channel_per_meaning(components.len(), descriptions, budget)?;
+    budget.count_work(components.len() as u64);
+    for (channel, (component, channel_type)) in components.iter_mut().zip(types).enumerate() {
+        component.channel_type = channel_type
+            .ok_or_else(|| invalid(format!("cdef: no description of channel {channel}")))?;
     }
-    budget.charge::<(ChannelType, u16, u16)>(descriptions.len() as u64)?;
-    let mut holders: Vec<(ChannelType, u16, u16)> = Vec::with_capacity(descriptions.len());
-    for d in descriptions {
-        if d.channel_type != ChannelType::Unspecified && d.association != 65535 {
-            holders.push((d.channel_type, d.association, d.channel));
-        }
-    }
-    holders.sort_unstable_by_key(|&(t, a, channel)| (t as u8, a, channel));
-    if let Some(pair) = holders
-        .windows(2)
-        .filter(|p| (p[0].0, p[0].1) == (p[1].0, p[1].1) && p[0].2 != p[1].2)
-        .min_by_key(|p| (p[0].2, p[1].2))
-    {
-        return Err(invalid(format!(
-            "cdef: channels {} and {} both {:?} for association {}",
-            pair[0].2, pair[1].2, pair[0].0, pair[0].1
-        )));
-    }
-    if let Some(channel) = types.iter().position(Option::is_none) {
-        return Err(invalid(format!(
-            "cdef: no description of channel {channel}"
-        )));
-    }
-    for (component, channel_type) in components.iter_mut().zip(types) {
-        if let Some(channel_type) = channel_type {
-            component.channel_type = channel_type;
-        }
-    }
+    place_colours(&mut components, descriptions, budget)?;
+    Ok(components)
+}
 
-    budget.charge::<usize>(descriptions.len() as u64)?;
-    let mut at: Vec<usize> = descriptions
+fn colour_index(association: u16) -> Option<usize> {
+    match association {
+        0 | u16::MAX => None,
+        colour => Some(usize::from(colour) - 1),
+    }
+}
+
+fn described_types(
+    channels: usize,
+    descriptions: &[ChannelDescription],
+    budget: &mut Budget,
+) -> Result<Vec<Option<ChannelType>>> {
+    budget.charge::<Option<ChannelType>>(channels as u64)?;
+    let mut types = vec![None; channels];
+    budget.count_work(descriptions.len() as u64);
+    for d in descriptions {
+        let described = types
+            .get_mut(usize::from(d.channel))
+            .ok_or_else(|| invalid(format!("cdef: channel {} of {channels}", d.channel)))?;
+        if colour_index(d.association).is_some_and(|colour| colour >= channels) {
+            return Err(invalid(format!(
+                "cdef: colour {} of {channels} channels",
+                d.association
+            )));
+        }
+        let first = *described.get_or_insert(d.channel_type);
+        if first != d.channel_type {
+            return Err(Jp2Error::UnsupportedFeature(format!(
+                "cdef: channel {} described as {first:?} and as {:?}",
+                d.channel, d.channel_type
+            )));
+        }
+    }
+    Ok(types)
+}
+
+fn check_one_channel_per_meaning(
+    channels: usize,
+    descriptions: &[ChannelDescription],
+    budget: &mut Budget,
+) -> Result<()> {
+    let associations = channels + 1;
+    let meaning = |d: &ChannelDescription| {
+        let row = match d.channel_type {
+            ChannelType::Color => 0,
+            ChannelType::Opacity => 1,
+            ChannelType::PremultipliedOpacity => 2,
+            ChannelType::Unspecified => return None,
+        };
+        (d.association != u16::MAX).then(|| row * associations + usize::from(d.association))
+    };
+    let meanings = 3 * associations;
+    budget.charge::<Option<u16>>(meanings as u64)?;
+    let mut lowest: Vec<Option<u16>> = vec![None; meanings];
+    budget.count_work(2 * descriptions.len() as u64);
+    for d in descriptions {
+        if let Some(m) = meaning(d) {
+            lowest[m] = Some(lowest[m].map_or(d.channel, |channel| channel.min(d.channel)));
+        }
+    }
+    let shared = descriptions
         .iter()
-        .map(|d| usize::from(d.channel))
-        .collect();
-    for (i, d) in descriptions.iter().enumerate() {
-        let (cn, Some(acn)) = (at[i], colour(d)) else {
+        .filter_map(|d| Some((lowest[meaning(d)?]?, d)))
+        .filter(|&(channel, d)| channel != d.channel)
+        .min_by_key(|&(channel, d)| (channel, d.channel, d.association));
+    match shared {
+        Some((channel, d)) => Err(invalid(format!(
+            "cdef: channels {channel} and {} both {:?} for association {}",
+            d.channel, d.channel_type, d.association
+        ))),
+        None => Ok(()),
+    }
+}
+
+fn place_colours(
+    components: &mut [Component],
+    descriptions: &[ChannelDescription],
+    budget: &mut Budget,
+) -> Result<()> {
+    budget.charge::<usize>(2 * components.len() as u64)?;
+    let mut place_of: Vec<usize> = (0..components.len()).collect();
+    let mut channel_at = place_of.clone();
+    budget.count_work(descriptions.len() as u64);
+    for d in descriptions {
+        if d.channel_type != ChannelType::Color {
+            continue;
+        }
+        let Some(to) = colour_index(d.association) else {
             continue;
         };
-        if d.channel_type == ChannelType::Color && cn != acn {
-            components.swap(cn, acn);
-            for later in &mut at[i + 1..] {
-                if *later == cn {
-                    *later = acn;
-                } else if *later == acn {
-                    *later = cn;
-                }
-            }
-        }
+        let from = place_of[usize::from(d.channel)];
+        components.swap(from, to);
+        channel_at.swap(from, to);
+        place_of[channel_at[from]] = from;
+        place_of[channel_at[to]] = to;
     }
-    Ok(components)
+    Ok(())
 }
 
 fn box_content_len(header: &BoxHeader, available: usize) -> Result<usize> {
@@ -406,5 +439,56 @@ mod tests {
         let work = budget.work();
         assert!(work > 0, "no work counted");
         assert!(work <= bytes, "{work} steps for {bytes} bytes");
+    }
+
+    #[test]
+    fn many_channels_reversed_and_shifted_take_work_in_proportion() {
+        const CHANNELS: u16 = 65_534;
+        let place = |channel: u16| (CHANNELS - channel) % CHANNELS;
+        let components = (0..CHANNELS).map(|channel| Component {
+            data: vec![i32::from(channel)],
+            x0: 0,
+            y0: 0,
+            width: 1,
+            height: 1,
+            precision: 16,
+            signed: false,
+            dx: 1,
+            dy: 1,
+            channel_type: ChannelType::Unspecified,
+        });
+        let descriptions = (0..CHANNELS).map(|channel| ChannelDescription {
+            channel,
+            channel_type: ChannelType::Color,
+            association: place(channel) + 1,
+        });
+        let image = Image {
+            x0: 0,
+            y0: 0,
+            width: 1,
+            height: 1,
+            components: components.collect(),
+            color: None,
+        };
+        let file = Jp2File {
+            codestream: &[],
+            color: None,
+            palette: None,
+            mapping: None,
+            channels: Some(descriptions.collect()),
+        };
+
+        let mut budget = Budget::new(DEFAULT_LIMIT);
+        let image = file.apply(image, &mut budget).unwrap();
+
+        assert_eq!(image.components.len(), usize::from(CHANNELS));
+        for channel in 0..CHANNELS {
+            let moved = &image.components[usize::from(place(channel))];
+            assert_eq!(moved.data, [i32::from(channel)]);
+        }
+        let channels = u64::from(CHANNELS);
+        let work = budget.work();
+        assert!(work >= channels, "{work} steps for {channels} channels");
+        assert!(work <= 8 * channels, "{work} steps for {channels} channels");
     }
 }

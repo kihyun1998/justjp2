@@ -181,10 +181,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header's bytes counted before it.
 - A decode counts less against the limit: each resolution's precinct counts
   are held and counted once rather than twice, and the next layer of each
-  resolution is no longer counted three times; a channel that uses a
+  resolution is no longer counted three times; and a channel that uses a
   component directly takes the component's samples where no later channel
-  uses it, rather than a copy; and applying the channel definition no longer keeps
-  the order and place of each channel. The reference fixtures count 124 to
+  uses it, rather than a copy. The reference fixtures count 124 to
   8 784 bytes less, and a stream of 1 024 components, 33 resolutions and
   16 tiles 144 MB where it counted 177 MB; a palette and component mapping
   count one `usize` more for each codestream component.
@@ -216,6 +215,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it was checked again for each JP2 header box. A 1 MB file of a mapping of
   125 000 channels and 62 500 empty header boxes took 2.9 s and takes 7 ms.
   What is refused and the errors are the same.
+- Applying a JP2 file's channel definition takes time in proportion to its
+  channels, where it took the square of them. A 656 KB file of 65 534
+  channels in reverse order took 0.93 to 1.09 s and takes 7.5 to 8.7 ms. The
+  channels, their order and types, and the errors are the same. The lists
+  that apply it count 29 bytes a channel against the limit on a 64-bit
+  target.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two

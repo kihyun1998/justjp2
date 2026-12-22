@@ -524,13 +524,17 @@ fn palettes_and_mappings_that_break_annex_i_are_invalid() {
     }
 }
 
-fn three_channels(descriptions: &[(u16, u16, u16)]) -> justjp2::Image {
-    decode(&[
+fn three_channel_header(descriptions: &[(u16, u16, u16)]) -> Vec<Vec<u8>> {
+    vec![
         colr_enum(16),
         byte_palette(&THREE),
         cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]),
         cdef(descriptions),
-    ])
+    ]
+}
+
+fn three_channels(descriptions: &[(u16, u16, u16)]) -> justjp2::Image {
+    decode(&three_channel_header(descriptions))
 }
 
 fn column(c: usize) -> Vec<i32> {
@@ -617,12 +621,7 @@ fn channel_definitions_that_break_annex_i_are_invalid() {
         ),
         (
             "two opacity channels for one colour",
-            vec![
-                colr_enum(16),
-                byte_palette(&THREE),
-                cmap(&[(0, 1, 0), (0, 1, 1), (0, 1, 2)]),
-                cdef(&[(0, 0, 1), (1, 1, 1), (2, 1, 1)]),
-            ],
+            three_channel_header(&[(0, 0, 1), (1, 1, 1), (2, 1, 1)]),
         ),
     ];
     for (label, header) in cases {
@@ -641,6 +640,50 @@ fn a_channel_described_twice_the_same_way_is_one_channel() {
             .collect::<Vec<_>>()
     };
     assert_eq!(data(&twice), data(&once));
+}
+
+#[test]
+fn a_channel_described_with_two_colours_ends_at_the_later_one() {
+    for (descriptions, order) in [
+        ([(0, 0, 1), (0, 0, 2), (1, 0, 3), (2, 0, 65535)], [2, 0, 1]),
+        ([(2, 0, 65535), (1, 0, 3), (0, 0, 1), (0, 0, 2)], [2, 0, 1]),
+        ([(0, 0, 2), (0, 0, 1), (1, 0, 3), (2, 0, 65535)], [0, 2, 1]),
+    ] {
+        let image = three_channels(&descriptions);
+        let data: Vec<_> = image.components.iter().map(|c| c.data.clone()).collect();
+        assert_eq!(data, order.map(column), "{descriptions:?}");
+    }
+}
+
+#[test]
+fn a_channel_definition_broken_in_several_ways_names_one_reason() {
+    for (descriptions, reason) in [
+        (vec![(5, 0, 7)], "channel 5 of 3"),
+        (vec![(0, 0, 7), (5, 0, 1)], "colour 7 of 3"),
+        (vec![(0, 0, 1), (0, 1, 7)], "colour 7 of 3"),
+        (vec![(0, 0, 1), (5, 0, 1), (0, 1, 0)], "channel 5 of 3"),
+        (
+            vec![(0, 0, 1), (0, 1, 0), (5, 0, 1)],
+            "channel 0 described as",
+        ),
+        (vec![(1, 0, 1), (2, 0, 1)], "channels 1 and 2 both"),
+        (
+            vec![(1, 0, 1), (2, 0, 1), (0, 0, 2), (1, 0, 2)],
+            "channels 0 and 1 both",
+        ),
+        (
+            vec![(1, 0, 2), (0, 0, 2), (0, 0, 1), (1, 0, 1)],
+            "association 1",
+        ),
+        (vec![(2, 0, 1)], "no description of channel 0"),
+    ] {
+        match justjp2::decode(&jp2(&three_channel_header(&descriptions))) {
+            Err(
+                justjp2::Jp2Error::InvalidData(msg) | justjp2::Jp2Error::UnsupportedFeature(msg),
+            ) => assert!(msg.contains(reason), "{descriptions:?}: {msg}"),
+            other => panic!("{descriptions:?}: expected {reason}, got {other:?}"),
+        }
+    }
 }
 
 #[test]
