@@ -67,11 +67,11 @@ Inside a tile
 - [bit-io](territory/bit-io.md)
 - [block-coding](territory/block-coding.md)
 - [mq-coder](territory/mq-coder.md)
+- [quantization](territory/quantization.md)
 - [wavelet-transform](territory/wavelet-transform.md)
 - [colour-transform](territory/colour-transform.md)
 
 Built, not on the decode path
-- [quantization](territory/quantization.md)
 - [batch-transforms](territory/batch-transforms.md)
 - [htj2k-stub](territory/htj2k-stub.md)
 

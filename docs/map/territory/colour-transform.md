@@ -28,7 +28,6 @@ Read from the source; the inverse transforms checked against T.800 (11/2015 edit
 - [tile-pipeline](tile-pipeline.md) — the three components must have equal length; [codestream-framing](codestream-framing.md) refuses the transform over components of differing sub-sampling (`check_colour_transform`), so they do.
 - [batch-transforms](batch-transforms.md) — it holds a second copy of the RCT formulas.
 - [codestream-framing](codestream-framing.md) — the COD MCT flag is the only signal a decoder has that this ran.
-- [quantization](quantization.md) — the MCT norm tables there assume these matrices.
 
 ## Known holes / open
 - With fewer than three components the MCT flag is ignored, not refused; no fixture carries that case.

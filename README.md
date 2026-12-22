@@ -196,7 +196,7 @@ Built from the ground up following ITU-T T.800 (JPEG 2000 Part 1):
 | `t1` | Tier-1 EBCOT block coder (sig/ref/cleanup passes) |
 | `dwt` | Discrete Wavelet Transform (5/3 reversible, 9/7 irreversible) |
 | `mct` | Multi-Component Transform (RCT/ICT color transforms) |
-| `quantize` | Scalar quantization with DWT/MCT norm tables |
+| `quantize` | Scalar quantization (step sizes, reconstruction) |
 | `t2` | Tier-2 packet header and body decoding |
 | `pi` | Packet iterator (LRCP, RLCP, RPCL, PCRL, CPRL) |
 | `tcd` | Tile decoder: packets, code-blocks, inverse transforms |

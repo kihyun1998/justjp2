@@ -79,6 +79,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `decode` uses.
 - **Breaking:** `types::ColorSpace` is removed; nothing used it, and
   `ColorSpec` is the colour type.
+- **Breaking:** encoder-side functions that nothing in the crate called are
+  removed: `quantize::dwt_getnorm`, `quantize::dwt_getnorm_real`,
+  `quantize::mct_getnorm`, `quantize::mct_getnorm_real` and
+  `quantize::calc_stepsizes`; and `mqc::MqcEncoder`'s `bypass_init`,
+  `bypass_enc`, `bypass_flush`, `segmark` and `restart_init`. What `decode`
+  returns is unchanged.
 - A JP2 file with a palette, component mapping or channel definition is
   decoded instead of refused with `Jp2Error::UnsupportedFeature`. One whose
   palette, mapping or channel definition breaks Annex I is

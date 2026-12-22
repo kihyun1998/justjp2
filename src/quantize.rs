@@ -1,8 +1,7 @@
 //! Phase 6: Quantization
 //!
 //! Implements JPEG 2000 scalar quantization as specified in ITU-T T.800.
-//! Provides step size encoding/decoding, forward/inverse quantization,
-//! DWT norm tables, and step size calculation for all subbands.
+//! Provides step size encoding/decoding and forward/inverse quantization.
 
 use crate::t1::Orient;
 
@@ -73,82 +72,6 @@ pub fn derive_step_sizes(ll: StepSize, num_decomp: u32) -> Option<Vec<StepSize>>
 }
 
 // ---------------------------------------------------------------------------
-// DWT norm tables
-// ---------------------------------------------------------------------------
-
-/// DWT 5/3 norms: [orient][level]
-/// orient: 0=LL, 1=HL, 2=LH, 3=HH
-static DWT_NORMS: [[f64; 10]; 4] = [
-    [
-        1.000, 1.500, 2.750, 5.375, 10.68, 21.34, 42.67, 85.33, 170.7, 341.3,
-    ],
-    [
-        1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9, 0.0,
-    ],
-    [
-        1.038, 1.592, 2.919, 5.703, 11.33, 22.64, 45.25, 90.48, 180.9, 0.0,
-    ],
-    [
-        0.7186, 0.9218, 1.586, 3.043, 6.019, 12.01, 24.00, 47.97, 95.93, 0.0,
-    ],
-];
-
-/// DWT 9/7 norms: [orient][level]
-/// orient: 0=LL, 1=HL, 2=LH, 3=HH
-static DWT_NORMS_REAL: [[f64; 10]; 4] = [
-    [
-        1.000, 1.965, 4.177, 8.403, 16.90, 33.84, 67.69, 135.3, 270.6, 540.9,
-    ],
-    [
-        2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0, 0.0,
-    ],
-    [
-        2.022, 3.989, 8.355, 17.04, 34.27, 68.63, 137.3, 274.6, 549.0, 0.0,
-    ],
-    [
-        2.080, 3.865, 8.307, 17.18, 34.71, 69.59, 139.3, 278.6, 557.2, 0.0,
-    ],
-];
-
-/// MCT norms (reversible)
-static MCT_NORMS: [f64; 3] = [1.732, 0.8292, 0.8292];
-
-/// MCT norms (irreversible)
-static MCT_NORMS_REAL: [f64; 3] = [1.732, 1.805, 1.573];
-
-/// DWT 5/3 norm for given decomposition level and subband orientation.
-/// Level 0 = finest, orient: 0=LL, 1=HL, 2=LH, 3=HH.
-/// A level past the table's last takes the norm of the last.
-pub fn dwt_getnorm(level: u32, orient: u32) -> f64 {
-    let level = if orient == 0 {
-        level.min(9) as usize
-    } else {
-        level.min(8) as usize
-    };
-    DWT_NORMS[orient as usize][level]
-}
-
-/// DWT 9/7 norm for given decomposition level and subband orientation.
-pub fn dwt_getnorm_real(level: u32, orient: u32) -> f64 {
-    let level = if orient == 0 {
-        level.min(9) as usize
-    } else {
-        level.min(8) as usize
-    };
-    DWT_NORMS_REAL[orient as usize][level]
-}
-
-/// MCT norm for component (reversible transform).
-pub fn mct_getnorm(compno: u32) -> f64 {
-    MCT_NORMS[compno as usize]
-}
-
-/// MCT norm for component (irreversible transform).
-pub fn mct_getnorm_real(compno: u32) -> f64 {
-    MCT_NORMS_REAL[compno as usize]
-}
-
-// ---------------------------------------------------------------------------
 // Quantization / dequantization
 // ---------------------------------------------------------------------------
 
@@ -200,88 +123,6 @@ pub fn no_quantize(coeffs: &mut [i32], guard_bits: u8) {
     for c in coeffs.iter_mut() {
         *c >>= shift;
     }
-}
-
-// ---------------------------------------------------------------------------
-// Step size calculation
-// ---------------------------------------------------------------------------
-
-/// Encode a step size value into the StepSize representation.
-///
-/// `stepsize` is floor(raw_step * 8192)
-/// `numbps` is prec + gain
-fn encode_stepsize(stepsize: i32, numbps: i32) -> StepSize {
-    let p = floorlog2(stepsize) - 13;
-    let n = 11 - floorlog2(stepsize);
-    let mant = if n < 0 {
-        (stepsize >> (-n)) & 0x7FF
-    } else {
-        (stepsize << n) & 0x7FF
-    };
-    StepSize {
-        exponent: (numbps - p) as u8,
-        mantissa: mant as u16,
-    }
-}
-
-/// Floor of log2 for positive integers.
-fn floorlog2(mut val: i32) -> i32 {
-    if val <= 0 {
-        return 0;
-    }
-    let mut result = 0;
-    while val > 1 {
-        val >>= 1;
-        result += 1;
-    }
-    result
-}
-
-/// Calculate quantization step sizes for all subbands based on DWT norms.
-///
-/// Returns step sizes ordered as: [LL, HL0, LH0, HH0, HL1, LH1, HH1, ...]
-/// where index 0 is the coarsest level.
-///
-/// `num_res` = number of resolution levels (numresolutions)
-/// `prec` = component bit precision
-/// `is_reversible` = true for 5/3 wavelet, false for 9/7 wavelet
-pub fn calc_stepsizes(num_res: u32, prec: u32, is_reversible: bool) -> Vec<StepSize> {
-    let numbands = 3 * num_res - 2;
-    let mut stepsizes = Vec::with_capacity(numbands as usize);
-
-    for bandno in 0..numbands {
-        let resno = if bandno == 0 { 0 } else { (bandno - 1) / 3 + 1 };
-        let orient = if bandno == 0 { 0 } else { (bandno - 1) % 3 + 1 };
-        let level = num_res - 1 - resno;
-
-        // Gain depends on wavelet type:
-        // For 9/7 (irreversible, qmfbid=0): gain = 0 for all
-        // For 5/3 (reversible, qmfbid=1): gain = 0 for LL, 1 for HL/LH, 2 for HH
-        let gain: u32 = if !is_reversible || orient == 0 {
-            0
-        } else if orient == 1 || orient == 2 {
-            1
-        } else {
-            2
-        };
-
-        // For no-quantization (reversible), stepsize = 1.0
-        // For scalar quantization (irreversible), stepsize = (1 << gain) / norm
-        // But calc_stepsizes always computes explicit step sizes using the
-        // 9/7 norms.
-        let raw_stepsize = if is_reversible {
-            // For reversible, no quantization: step = 1.0
-            1.0
-        } else {
-            let norm = dwt_getnorm_real(level, orient);
-            (1u32 << gain) as f64 / norm
-        };
-
-        let encoded = encode_stepsize((raw_stepsize * 8192.0).floor() as i32, (prec + gain) as i32);
-        stepsizes.push(encoded);
-    }
-
-    stepsizes
 }
 
 #[cfg(test)]

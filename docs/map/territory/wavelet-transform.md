@@ -31,7 +31,7 @@ Both read from the source and checked against T.800 (11/2015 edition) F.3, F.4 a
 - [tile-pipeline](tile-pipeline.md) — it places the bands by the same coordinate rules and calls the inverse with the tile-component's rectangle.
 - [reduced-resolution-decoding](reduced-resolution-decoding.md) — a reduced decode stops after fewer levels; `dwt53_inverse_2d_at` undoes the coarsest levels first, so stopping early leaves a lower resolution at the top-left.
 - [batch-transforms](batch-transforms.md) — it holds a second copy of the 5/3 predict and update steps, on arrays its caller extends.
-- [quantization](quantization.md) — Δb includes the sub-band gain of Table E.1 because the inverse 9/7 scales by K and 1/K as F-7 does; changing the scaling here changes the steps the decoder needs. The norm tables there describe the gain of a specific filter normalisation.
+- [quantization](quantization.md) — Δb includes the sub-band gain of Table E.1 because the inverse 9/7 scales by K and 1/K as F-7 does; changing the scaling here changes the steps the decoder needs.
 - [block-coding](block-coding.md) — coefficient growth per level decides how many bit-planes a block has.
 
 ## Known holes / open

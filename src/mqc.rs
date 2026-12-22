@@ -403,58 +403,6 @@ impl MqcEncoder {
         self.ctxs[ctxno].state = state;
     }
 
-    /// Codes the segmentation symbol 1010.
-    pub fn segmark(&mut self) {
-        for i in 1..5u32 {
-            self.encode(18, i % 2);
-        }
-    }
-
-    /// Starts raw (bypass) coding; call it after [`MqcEncoder::flush`].
-    pub fn bypass_init(&mut self) {
-        self.c = 0;
-        self.ct = 8;
-    }
-
-    /// Writes bit `d` in raw mode.
-    pub fn bypass_enc(&mut self, d: u32) {
-        self.ct -= 1;
-        self.c += (d & 1) << self.ct;
-        if self.ct == 0 {
-            self.bp += 1;
-            self.ensure_buf_size();
-            self.buf[self.bp] = self.c as u8;
-            self.ct = if self.buf[self.bp] == 0xFF { 7 } else { 8 };
-            self.c = 0;
-        }
-    }
-
-    /// Terminates raw coding.
-    pub fn bypass_flush(&mut self, erterm: bool) {
-        if self.ct < 7 || (self.ct == 7 && (erterm || self.buf[self.bp] != 0xFF)) {
-            let mut bit_value = 0u32;
-            while self.ct > 0 {
-                self.ct -= 1;
-                self.c += bit_value << self.ct;
-                bit_value = 1 - bit_value;
-            }
-            self.bp += 1;
-            self.ensure_buf_size();
-            self.buf[self.bp] = self.c as u8;
-        } else if self.ct == 7 && self.buf[self.bp] == 0xFF {
-            debug_assert!(!erterm);
-            self.bp -= 1;
-        } else if self.ct == 8
-            && !erterm
-            && self.bp >= 2
-            && self.buf[self.bp] == 0x7F
-            && self.buf[self.bp - 1] == 0xFF
-        {
-            self.bp -= 2;
-        }
-        self.bp += 1;
-    }
-
     /// Terminates the codeword with the predictable termination of ERTERM.
     pub fn erterm(&mut self) {
         let mut k = 11i32 - self.ct as i32 + 1;
@@ -466,17 +414,6 @@ impl MqcEncoder {
         }
         if self.buf[self.bp] != 0xFF {
             self.byteout();
-        }
-    }
-
-    /// Starts a new arithmetic-coded segment after [`MqcEncoder::flush`], for RESTART.
-    pub fn restart_init(&mut self) {
-        self.a = 0x8000;
-        self.c = 0;
-        self.ct = 12;
-        self.bp -= 1;
-        if self.buf[self.bp] == 0xFF {
-            self.ct = 13;
         }
     }
 

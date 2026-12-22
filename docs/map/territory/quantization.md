@@ -1,7 +1,7 @@
 # quantization
 
 ## What it is
-Scalar quantization of wavelet coefficients: the step-size representation carried in QCD, the step a sub-band gets from it, derived quantization, the reconstruction of irreversible coefficients, the forward quantization, the wavelet and colour-transform norm tables, and the calculation of step sizes from them.
+Scalar quantization of wavelet coefficients: the step-size representation carried in QCD, the step a sub-band gets from it, derived quantization, the reconstruction of irreversible coefficients, and the forward quantization.
 
 ## Governing decisions
 **None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02).
@@ -14,11 +14,10 @@ Decoder side checked against T.800 (11/2015 edition) E.1 and the fixtures, 2026-
 - Each component has its own steps and guard bits, from its QCC or QCD as A.6.5's precedence picks (see [codestream-framing](codestream-framing.md)); QCC is read since #6 (maintainer, 2026-12-03). The quantization style is checked against that component's transform, which a COC may set apart from the COD's (#11).
 - The tile decoder (see [tile-pipeline](tile-pipeline.md)) is the only caller in `src/`: per sub-band it takes Δb from the band's `StepSize` and the component's precision, and dequantizes the band's rows of the code-block buffer into the buffer the inverse 9/7 reads.
 - This crate follows T.800: the sub-band gain in Rb, 1/K in the transform. OpenJPEG's output differs from that by a relative 3.3e-5 in each high-pass pass of the inverse 9/7 (measured in [reference-comparison](reference-comparison.md)).
-- Encoder side, not called by anything in `src/`: `quantize_band` divides by `(1 + μ/2048)·2^(ε − G)` and floors the magnitude, which is not the E-3 step; `no_quantize` shifts every coefficient right by the guard-bit count; `calc_stepsizes` returns one step per band, coarsest first.
-- The norm tables, the norm lookups and the step size calculation follow OpenJPEG's source ([crate-packaging](crate-packaging.md) names the notice). Tracked: #26, which removes them.
+- Encoder side, not called by anything in `src/`: `quantize_band` divides by `(1 + μ/2048)·2^(ε − G)` and floors the magnitude, which is not the E-3 step; `no_quantize` shifts every coefficient right by the guard-bit count. Nothing here chooses step sizes for an encoder.
 
 ## Code
-- `src/quantize.rs — StepSize`, `StepSize::delta`, `nominal_range`, `derive_step_sizes`, `dequantize_band`, `quantize_band`, `no_quantize`, `calc_stepsizes`, `dwt_getnorm`, `dwt_getnorm_real`, `mct_getnorm`, `mct_getnorm_real`, `encode_stepsize`
+- `src/quantize.rs — StepSize`, `StepSize::delta`, `nominal_range`, `derive_step_sizes`, `dequantize_band`, `quantize_band`, `no_quantize`
 - `src/types.rs — QuantStyle` (used by nothing in `src/`)
 - Tests: `tests/phase6_quantize.rs`
 
@@ -34,11 +33,8 @@ Decoder side checked against T.800 (11/2015 edition) E.1 and the fixtures, 2026-
 - [tile-pipeline](tile-pipeline.md) — it calls `delta`, `nominal_range` and `dequantize_band` between the block decoder and the inverse 9/7; the reversible path uses QCD only for Mb.
 - [codestream-framing](codestream-framing.md) — QCD and QCC are read there and turned, per component, into one `StepSize` per sub-band, derived ones through `derive_step_sizes`.
 - [block-coding](block-coding.md) — a block's bit-plane count is Mb − P, Mb = G + εb − 1 (E-2); the irreversible path dequantizes the doubled value it returns.
-- [wavelet-transform](wavelet-transform.md) — Δb includes the sub-band gain because the inverse 9/7 scales by K and 1/K as F-7 does; a transform normalised another way needs another Rb. The norm tables are properties of those exact filters.
-- [colour-transform](colour-transform.md) — the MCT norm tables assume its matrices.
+- [wavelet-transform](wavelet-transform.md) — Δb includes the sub-band gain because the inverse 9/7 scales by K and 1/K as F-7 does; a transform normalised another way needs another Rb.
 
 ## Known holes / open
 - `quantize_band`'s step is not E-3's; nothing calls it, and a conforming encoder would need E-3 and E-9.
 - `no_quantize` discards low bits, which would make the reversible path lossy if it were ever called as written; the reversible decoder does not call it. What it was meant to do is not recorded.
-- Derived quantization is not produced by `calc_stepsizes`, which always gives explicit steps.
-- `calc_stepsizes(0, ..)` underflows `3 * num_res - 2`.

@@ -114,46 +114,6 @@ fn resetstates_enc() {
 }
 
 #[test]
-fn bypass_mode_encode() {
-    let mut enc = MqcEncoder::new();
-    // 먼저 일반 산술 코딩으로 몇 비트
-    enc.encode(0, 1);
-    enc.encode(0, 0);
-    enc.flush();
-
-    // 바이패스 모드 전환
-    enc.bypass_init();
-    let bypass_bits = [1u32, 0, 1, 1, 0, 0, 1, 0];
-    for &b in &bypass_bits {
-        enc.bypass_enc(b);
-    }
-    enc.bypass_flush(false);
-
-    let bytes = enc.to_vec();
-    assert!(!bytes.is_empty());
-}
-
-#[test]
-fn bypass_mode_roundtrip() {
-    // 바이패스 모드로 인코딩한 비트를 raw 디코더로 읽기
-    let mut enc = MqcEncoder::new();
-    enc.encode(0, 0); // 산술 코딩 1비트
-    enc.flush();
-
-    enc.bypass_init();
-    let bits = [1u32, 0, 1, 1, 0, 1, 0, 0, 1, 1, 0, 1, 0, 1, 1, 0];
-    for &b in &bits {
-        enc.bypass_enc(b);
-    }
-    enc.bypass_flush(false);
-
-    let data = enc.to_vec();
-    // 바이패스 데이터는 산술 코딩 뒤에 raw 비트가 붙음
-    // 최소한 데이터가 생성되었는지 확인
-    assert!(data.len() >= 2);
-}
-
-#[test]
 fn erterm_flush() {
     let mut enc = MqcEncoder::new();
     for i in 0..30 {
@@ -292,25 +252,6 @@ fn ff_byte_handling() {
         let d = dec.decode(0);
         assert_eq!(d, 1, "bit {i} mismatch");
     }
-}
-
-#[test]
-fn segmark_roundtrip() {
-    // 세그먼트 마커는 ctx=18에 0,1,0,1 패턴
-    let mut enc = MqcEncoder::new();
-    enc.encode(0, 1);
-    enc.encode(0, 0);
-    enc.segmark();
-    enc.flush();
-
-    let mut dec = MqcDecoder::new(&enc.to_vec());
-    assert_eq!(dec.decode(0), 1);
-    assert_eq!(dec.decode(0), 0);
-    // segmark: ctx=18, pattern 1,0,1,0 (i=1..5, i%2)
-    assert_eq!(dec.decode(18), 1);
-    assert_eq!(dec.decode(18), 0);
-    assert_eq!(dec.decode(18), 1);
-    assert_eq!(dec.decode(18), 0);
 }
 
 #[test]

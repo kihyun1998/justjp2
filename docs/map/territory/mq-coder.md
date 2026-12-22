@@ -1,7 +1,7 @@
 # mq-coder
 
 ## What it is
-The MQ binary arithmetic coder: the 47-state probability table, the encoder, and the decoder, with a raw (bypass) mode on both sides.
+The MQ binary arithmetic coder: the 47-state probability table, the encoder, and the decoder, which also reads the raw bits of BYPASS.
 
 ## Governing decisions
 **None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02).
@@ -12,7 +12,7 @@ Read from the source and its tests; not compared with T.800 line by line.
 - Encoder and decoder each hold one state index and MPS per context, `MQC_NUMCTXS` (19) of them.
 - The bit stuffed after a `0xFF` byte is written as C.2.7 (BYTEOUT) says and taken out as C.3.4 (BYTEIN) says.
 - A new codeword segment keeps the contexts: `MqcDecoder::restart` and `restart_raw` start reading another segment, arithmetic-coded or raw, and `MqcEncoder::restart_segment` starts an empty buffer; the block coder calls them at each termination (see [block-coding](block-coding.md)). The decoder's `raw_decode` reads the raw passes of BYPASS, dropping the bit after a 0xFF.
-- The encoder also has `bypass_init` / `bypass_enc` / `bypass_flush`, `erterm`, `restart_init` and `segmark`; block coding calls none of them (grep, 2026-12-02): they are exercised by `tests/phase2_mqc.rs` only.
+- The encoder has no raw mode and no segmentation symbol. It also has `erterm`, which block coding does not call (grep, 2026-12-22): `tests/phase2_mqc.rs` alone exercises it.
 - Input bound: past the end of its segment the arithmetic decoder reads the `0xFF` bytes D.4.1 extends the bit stream with, and the raw reader 1 bits, so decoding past the end never fails or indexes out of range.
 
 ## Code
