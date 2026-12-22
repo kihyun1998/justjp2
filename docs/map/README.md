@@ -41,7 +41,7 @@ Two modules were built to the roadmap and are called by nothing in `src/`: [batc
 
 Decoding is checked against OpenJPEG-made fixtures sample for sample, and the module tests against T.800's own examples and tables ([reference-comparison](territory/reference-comparison.md)).
 
-No decision record exists in the repo. The decisions that shape a territory are recorded on its issues and in the note's `## Governing decisions`; most notes' is **None.**, and [allocation-limit](territory/allocation-limit.md), [ci](territory/ci.md), [jp2-container](territory/jp2-container.md) and [region-decoding](territory/region-decoding.md) hold some.
+No decision record exists in the repo. The decisions that shape a territory are recorded on its issues and in the note's `## Governing decisions`; most notes' is **None.**, and [allocation-limit](territory/allocation-limit.md), [ci](territory/ci.md), [codestream-framing](territory/codestream-framing.md), [crate-packaging](territory/crate-packaging.md), [error-model](territory/error-model.md), [jp2-container](territory/jp2-container.md), [public-api](territory/public-api.md), [quantization](territory/quantization.md) and [region-decoding](territory/region-decoding.md) hold some.
 
 ## Territories
 

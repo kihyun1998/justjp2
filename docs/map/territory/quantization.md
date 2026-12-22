@@ -4,14 +4,15 @@
 Scalar quantization of wavelet coefficients: the step-size representation carried in QCD, the step a sub-band gets from it, derived quantization, the reconstruction of irreversible coefficients, and the forward quantization.
 
 ## Governing decisions
-**None.** `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02).
+- `docs/agents/thegraph.md` names ITU-T T.800 as binding (maintainer, 2026-12-02).
+- QCC is read, so each component has its own steps ([codestream-framing](codestream-framing.md)).
 
 ## Design model
 Decoder side checked against T.800 (11/2015 edition) E.1 and the fixtures, 2026-12-02; the encoder side read from the source only.
 - `StepSize` is a 5-bit exponent and an 11-bit mantissa packed into 16 bits, the QCD form. `StepSize::delta(rb)` is Δb = 2^(Rb − εb)·(1 + μb/2^11) (E-3), and `nominal_range(precision, orient)` is Rb = RI + log2(gain_b), the gain being 0 for LL, 1 for HL and LH, 2 for HH (E-4, Table E.1).
 - `derive_step_sizes(ll, NL)` gives every sub-band's step under derived quantization (QCD style 1), in QCD order: εb = εo − NL + nb, μb = μo (E-5). It returns `None` when an exponent would fall below 0; `j2k` turns that into `InvalidData`. T.800 gives a negative exponent no meaning.
 - `dequantize_band(doubled, Δb, out)` writes `doubled · Δb/2`, where `doubled` is what `T1::decode_cblk_doubled` leaves: 2|q| + 2^(Mb − Nb) with q's sign, or 0. That is E-6 with r = 1/2, for coefficients fully decoded or not, the r T.803 A.1.7 suggests for conformance testing.
-- Each component has its own steps and guard bits, from its QCC or QCD as A.6.5's precedence picks (see [codestream-framing](codestream-framing.md)); QCC is read since #6 (maintainer, 2026-12-03). The quantization style is checked against that component's transform, which a COC may set apart from the COD's (#11).
+- Each component has its own steps and guard bits, from its QCC or QCD as A.6.5's precedence picks (see [codestream-framing](codestream-framing.md)); QCC is read since #6. The quantization style is checked against that component's transform, which a COC may set apart from the COD's (#11).
 - The tile decoder (see [tile-pipeline](tile-pipeline.md)) is the only caller in `src/`: per sub-band it takes Δb from the band's `StepSize` and the component's precision, and dequantizes the band's rows of the code-block buffer into the buffer the inverse 9/7 reads.
 - This crate follows T.800: the sub-band gain in Rb, 1/K in the transform. OpenJPEG's output differs from that by a relative 3.3e-5 in each high-pass pass of the inverse 9/7 (measured in [reference-comparison](reference-comparison.md)).
 - Encoder side, not called by anything in `src/`: `quantize_band` divides by `(1 + μ/2048)·2^(ε − G)` and floors the magnitude, which is not the E-3 step; `no_quantize` shifts every coefficient right by the guard-bit count. Nothing here chooses step sizes for an encoder.
