@@ -10,7 +10,6 @@ The GitHub Actions workflows: the one that checks every push and pull request to
 Read from `.github/workflows/ci.yml` and `.github/workflows/release.yml`.
 - CI has four jobs: `check` (`cargo check --all-features`), `test` (`cargo test --all-features` on Linux, Windows and macOS, each with stable and 1.80.0), `fmt` (`cargo fmt --all -- --check`), `clippy` (`cargo clippy --all-features -- -D warnings`).
 - `--all-features` is a no-op: `Cargo.toml` defines no features.
-- The checkout does not fetch submodules, so `vendor/openjpeg` is empty in CI.
 - Release: on a `v*` tag, one job in environment `release` with `id-token: write` stops unless the tag is `v` plus the `Cargo.toml` version, runs `cargo test --all-features` on stable, then takes a token from `rust-lang/crates-io-auth-action@v1` (30 minutes, revoked when the job ends, per the crates.io trusted publishing docs) and runs `cargo publish`. It does not wait for CI and does not run `fmt` or `clippy`.
 - crates.io accepts the token only where the crate's trusted publisher names owner `kihyun1998`, repository `justjp2`, workflow `release.yml` and environment `release`; renaming the file or the environment breaks publishing until that entry is changed on crates.io.
 

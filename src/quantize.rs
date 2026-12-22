@@ -73,7 +73,7 @@ pub fn derive_step_sizes(ll: StepSize, num_decomp: u32) -> Option<Vec<StepSize>>
 }
 
 // ---------------------------------------------------------------------------
-// DWT norm tables from openjpeg (dwt.c)
+// DWT norm tables
 // ---------------------------------------------------------------------------
 
 /// DWT 5/3 norms: [orient][level]
@@ -118,7 +118,7 @@ static MCT_NORMS_REAL: [f64; 3] = [1.732, 1.805, 1.573];
 
 /// DWT 5/3 norm for given decomposition level and subband orientation.
 /// Level 0 = finest, orient: 0=LL, 1=HL, 2=LH, 3=HH.
-/// Clamps to table bounds like openjpeg.
+/// A level past the table's last takes the norm of the last.
 pub fn dwt_getnorm(level: u32, orient: u32) -> f64 {
     let level = if orient == 0 {
         level.min(9) as usize
@@ -206,8 +206,7 @@ pub fn no_quantize(coeffs: &mut [i32], guard_bits: u8) {
 // Step size calculation
 // ---------------------------------------------------------------------------
 
-/// Encode a step size value into the StepSize representation, mirroring
-/// openjpeg's `opj_dwt_encode_stepsize`.
+/// Encode a step size value into the StepSize representation.
 ///
 /// `stepsize` is floor(raw_step * 8192)
 /// `numbps` is prec + gain
@@ -269,7 +268,7 @@ pub fn calc_stepsizes(num_res: u32, prec: u32, is_reversible: bool) -> Vec<StepS
         // For no-quantization (reversible), stepsize = 1.0
         // For scalar quantization (irreversible), stepsize = (1 << gain) / norm
         // But calc_stepsizes always computes explicit step sizes using the
-        // 9/7 norms (as openjpeg does in opj_dwt_calc_explicit_stepsizes).
+        // 9/7 norms.
         let raw_stepsize = if is_reversible {
             // For reversible, no quantization: step = 1.0
             1.0

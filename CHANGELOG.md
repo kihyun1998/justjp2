@@ -43,10 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   I.5.3.4, I.5.3.5): each channel the mapping names is a codestream
   component used directly or mapped through a palette column, with the
   column's depth and signedness. A palette index outside the palette takes
-  its first or last entry, as OpenJPEG does.
+  its first or last entry.
 - `decode` applies a JP2 file's channel definition (I.5.3.6): each colour
-  channel moves to the index of its colour, less one, by the swaps
-  OpenJPEG 2.5.4 makes, and each channel's type is returned.
+  channel moves to the index of its colour, less one, and each channel's
+  type is returned.
 - `Image::color` returns a JP2 file's first colour specification, as
   `ColorSpec::Enumerated` with its `EnumCS` value or `ColorSpec::Icc` with
   the profile's bytes; it is `None` for a codestream. No colour conversion
@@ -173,8 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   are held and counted once rather than twice, and the next layer of each
   resolution is no longer counted three times; a channel that uses a
   component directly takes the component's samples where no later channel
-  uses it, rather than a copy; and the channel definition's swaps no longer keep the
-  order and place of each channel. The reference fixtures count 124 to
+  uses it, rather than a copy; and applying the channel definition no longer keeps
+  the order and place of each channel. The reference fixtures count 124 to
   8 784 bytes less, and a stream of 1 024 components, 33 resolutions and
   16 tiles 144 MB where it counted 177 MB; a palette and component mapping
   count one `usize` more for each codestream component.

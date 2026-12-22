@@ -93,3 +93,24 @@ fn reduced_resolution_sizes_round_up() {
     let zero = decode_with_reduce(&fixture("gray_lossless.j2k"), 0).unwrap();
     assert_eq!(full.components[0].data, zero.components[0].data);
 }
+
+#[test]
+fn the_codestream_of_t800_j10_decodes_to_its_printed_samples() {
+    const CODESTREAM: [u16; 50] = [
+        0xFF4F, 0xFF51, 0x0029, 0x0000, 0x0000, 0x0001, 0x0000, 0x0009, 0x0000, 0x0000, 0x0000,
+        0x0000, 0x0000, 0x0001, 0x0000, 0x0009, 0x0000, 0x0000, 0x0000, 0x0000, 0x0001, 0x0701,
+        0x01FF, 0x5C00, 0x0740, 0x4048, 0x4850, 0xFF52, 0x000C, 0x0000, 0x0001, 0x0001, 0x0404,
+        0x0001, 0xFF90, 0x000A, 0x0000, 0x0000, 0x001E, 0x0001, 0xFF93, 0xC7D4, 0x0C01, 0x8F0D,
+        0xC875, 0x5DC0, 0x7C21, 0x800F, 0xB176, 0xFFD9,
+    ];
+    let data: Vec<u8> = CODESTREAM.iter().flat_map(|w| w.to_be_bytes()).collect();
+
+    let image = decode(&data).unwrap();
+
+    assert_eq!((image.width, image.height), (1, 9));
+    assert_eq!(image.components.len(), 1);
+    let component = &image.components[0];
+    assert_eq!((component.width, component.height), (1, 9));
+    assert_eq!((component.precision, component.signed), (8, false));
+    assert_eq!(component.data, [101, 103, 104, 105, 96, 97, 96, 102, 109]);
+}

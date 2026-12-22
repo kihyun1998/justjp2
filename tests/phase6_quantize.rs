@@ -146,13 +146,13 @@ fn zero_coefficient() {
 
 #[test]
 fn dwt_norms() {
-    // Verify 5/3 norm table values match openjpeg
+    // Verify 5/3 norm table values
     assert!((dwt_getnorm(0, 0) - 1.000).abs() < 1e-6);
     assert!((dwt_getnorm(1, 0) - 1.500).abs() < 1e-6);
     assert!((dwt_getnorm(0, 1) - 1.038).abs() < 1e-6);
     assert!((dwt_getnorm(0, 3) - 0.7186).abs() < 1e-6);
 
-    // Verify 9/7 norm table values match openjpeg
+    // Verify 9/7 norm table values
     assert!((dwt_getnorm_real(0, 0) - 1.000).abs() < 1e-6);
     assert!((dwt_getnorm_real(1, 0) - 1.965).abs() < 1e-6);
     assert!((dwt_getnorm_real(0, 1) - 2.022).abs() < 1e-6);

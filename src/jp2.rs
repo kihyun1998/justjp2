@@ -181,10 +181,11 @@ impl<'a> Jp2File<'a> {
     /// it is allocated.
     ///
     /// The channel definition gives each channel its type, and moves each
-    /// colour channel to the index of its colour, less one, by the swaps
-    /// OpenJPEG 2.5.4 makes (`jp2.c — opj_jp2_apply_cdef`), each channel
-    /// keeping its type when it moves. A palette index below 0 takes the
-    /// first entry and one past the palette the last, as OpenJPEG does.
+    /// colour channel to the index of its colour, less one, each channel
+    /// keeping its type when it moves. A channel whose place a colour channel
+    /// takes moves to the index that one had, or, where another colour
+    /// channel takes that index, to the one it had, and so on. A palette
+    /// index below 0 takes the first entry and one past the palette the last.
     ///
     /// # Errors
     /// `InvalidData` for a mapping from a component the image lacks, and for
