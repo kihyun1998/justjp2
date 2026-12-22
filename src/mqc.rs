@@ -335,12 +335,6 @@ impl MqcEncoder {
         }
     }
 
-    /// Makes `ctx` the current context.
-    #[inline]
-    pub fn set_cur_ctx(&mut self, ctx: usize) {
-        self.cur_ctx = ctx;
-    }
-
     /// Codes `d` in context `ctx`.
     pub fn encode(&mut self, ctx: usize, d: u32) {
         self.cur_ctx = ctx;
@@ -581,12 +575,6 @@ impl MqcDecoder {
         let ctxs = self.ctxs;
         *self = Self::new_raw(data);
         self.ctxs = ctxs;
-    }
-
-    /// Makes `ctx` the current context.
-    #[inline]
-    pub fn set_cur_ctx(&mut self, ctx: usize) {
-        self.cur_ctx = ctx;
     }
 
     /// Decodes one bit in context `ctx`.

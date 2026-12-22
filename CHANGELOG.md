@@ -85,6 +85,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `quantize::calc_stepsizes`; and `mqc::MqcEncoder`'s `bypass_init`,
   `bypass_enc`, `bypass_flush`, `segmark` and `restart_init`. What `decode`
   returns is unchanged.
+- **Breaking:** `set_cur_ctx` of `mqc::MqcEncoder` and `mqc::MqcDecoder` is
+  removed. Nothing in the crate called it, and `encode` and `decode` take the
+  context.
 - `t1::T1::encode_cblk` gives a pass that does not end a codeword segment
   the bytes finished by its end as `CblkPass::rate`, where it gave every
   such pass the length of the whole code-block. Decoding only that many
@@ -429,7 +432,7 @@ The code is that of 0.2.0.
 - `tests/` from the published package: the tests read fixtures that were
   never packaged, so they could not run from it.
 
-## [0.1.1] - 2026-03-20
+## 0.1.1 - 2026-03-20
 
 ### Changed
 
@@ -440,7 +443,7 @@ The code is that of 0.2.0.
 
 - GitHub Actions CI (check, test, fmt, clippy across Linux/Windows/macOS)
 
-## [0.1.0] - 2026-03-19
+## 0.1.0 - 2026-03-19
 
 ### Added
 
@@ -466,5 +469,3 @@ The code is that of 0.2.0.
 [Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...HEAD
 [0.2.1]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kihyun1998/justjp2/tree/v0.2.0
-[0.1.1]: https://github.com/kihyun1998/justjp2/compare/v0.1.0...v0.1.1
-[0.1.0]: https://github.com/kihyun1998/justjp2/releases/tag/v0.1.0
