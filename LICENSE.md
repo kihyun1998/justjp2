@@ -7,6 +7,12 @@ Licensed under either of
 
 at your option.
 
+### Code that follows OpenJPEG
+
+Parts of the code follow the source of OpenJPEG and are also under its BSD
+2-Clause licence ([LICENSE-OPENJPEG](LICENSE-OPENJPEG)), whose notice,
+conditions and disclaimer have to be kept. The README names those parts.
+
 ### Contribution
 
 Unless you explicitly state otherwise, any contribution intentionally submitted

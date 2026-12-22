@@ -159,7 +159,18 @@ justjp2::encode(image: &Image, params: &EncodeParams) -> Result<Vec<u8>>
 
 ## Architecture
 
-Built from the ground up following ITU-T T.800 (JPEG 2000 Part 1):
+Follows ITU-T T.800 (JPEG 2000 Part 1). These parts follow the source of
+[OpenJPEG](https://github.com/uclouvain/openjpeg) instead:
+
+- `mqc`: reading raw bits in the decoder; raw coding, the segmentation symbol
+  and the restart in the encoder. The handling of empty data in the decoder's
+  initialisation matches OpenJPEG's
+- `t2`: reading the number of coding passes
+- `t1`: in part, the loop over the coding passes among it
+- `quantize`: the norm tables, the norm lookups and the step size calculation
+
+OpenJPEG's copyright notice and licence (BSD 2-Clause) are in
+[LICENSE-OPENJPEG](LICENSE-OPENJPEG).
 
 | Module | Description |
 |--------|-------------|
@@ -182,5 +193,7 @@ Built from the ground up following ITU-T T.800 (JPEG 2000 Part 1):
 ## License
 
 Licensed under either of the Apache License, Version 2.0 ([LICENSE](LICENSE))
-or the MIT License ([LICENSE-MIT](LICENSE-MIT)), at your option. See
-[LICENSE.md](LICENSE.md).
+or the MIT License ([LICENSE-MIT](LICENSE-MIT)), at your option. The parts
+that follow OpenJPEG, named under [Architecture](#architecture), are also
+under OpenJPEG's BSD 2-Clause licence ([LICENSE-OPENJPEG](LICENSE-OPENJPEG)).
+See [LICENSE.md](LICENSE.md).

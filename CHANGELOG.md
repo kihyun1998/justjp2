@@ -7,7 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.2.0] - not yet published
+## [0.2.1] - 2026-12-22
+
+The code is that of 0.2.0.
+
+### Added
+
+- `LICENSE-OPENJPEG`, the licence file of
+  [OpenJPEG](https://github.com/uclouvain/openjpeg) (BSD 2-Clause), whole.
+  Parts of this crate follow OpenJPEG's source, and 0.2.0 did not carry its
+  notice:
+  - `mqc`: reading raw bits in the decoder; raw coding, the segmentation symbol
+    and the restart in the encoder. The handling of empty data in the decoder's
+    initialisation matches OpenJPEG's
+  - `t2`: reading the number of coding passes
+  - `t1`: in part, the loop over the coding passes among it
+  - `quantize`: the norm tables, the norm lookups and the step size calculation
+
+### Changed
+
+- The manifest's licence is `(MIT OR Apache-2.0) AND BSD-2-Clause`; it was
+  `MIT OR Apache-2.0`.
+- The README names the parts that follow OpenJPEG, and no longer says that the
+  whole crate is built from the ground up from T.800.
+
+## [0.2.0] - 2026-12-07
 
 ### Added
 
@@ -205,7 +229,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **SIMD-friendly batch operations**: RCT/ICT and DWT predict/update
 - **Compatibility**: Verified header parsing of openjpeg-generated files
 
-[Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/kihyun1998/justjp2/compare/v0.1.1...v0.2.0
+[Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...v0.2.1
+[0.2.0]: https://github.com/kihyun1998/justjp2/tree/v0.2.0
 [0.1.1]: https://github.com/kihyun1998/justjp2/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/kihyun1998/justjp2/releases/tag/v0.1.0
