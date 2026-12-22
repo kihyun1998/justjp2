@@ -427,13 +427,12 @@ pub fn read_num_passes(bio: &mut BioReader) -> Result<u32> {
     if bio.read(1)? == 0 {
         return Ok(2);
     }
-    let n = bio.read(2)?;
-    if n != 3 {
-        return Ok(3 + n);
-    }
-    let n = bio.read(5)?;
-    if n != 31 {
-        return Ok(6 + n);
-    }
-    Ok(37 + bio.read(7)?)
+    let passes = match bio.read(2)? {
+        0b11 => match bio.read(5)? {
+            0b11111 => 37 + bio.read(7)?,
+            more => 6 + more,
+        },
+        more => 3 + more,
+    };
+    Ok(passes)
 }

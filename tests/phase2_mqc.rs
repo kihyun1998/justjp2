@@ -312,3 +312,23 @@ fn setstate_affects_coding() {
         assert_eq!(dec2.decode(0), expected, "bit {i}");
     }
 }
+
+#[test]
+fn a_carry_out_of_the_code_register_does_not_panic() {
+    let mut dec = MqcDecoder::new(&[0xFF, 0x80, 0x8B, 0xFF, 0x89]);
+    for ctx in [4, 4, 6, 7, 5, 8, 8, 3, 9, 1, 7, 5, 2, 9, 0, 4, 6] {
+        dec.decode(ctx);
+    }
+}
+
+#[test]
+fn raw_bits_drop_the_bit_after_ff_and_are_ones_from_a_marker_value_on() {
+    let read = |data: &[u8], n: u32| {
+        let mut dec = MqcDecoder::new_raw(data);
+        (0..n).fold(0u32, |bits, _| bits << 1 | dec.raw_decode())
+    };
+    assert_eq!(read(&[0xFF, 0x2A, 0x81], 23), 0xFF << 15 | 0x2A << 8 | 0x81);
+    assert_eq!(read(&[0xFF, 0x8F, 0x00], 23), 0xFF << 15 | 0x0F << 8);
+    assert_eq!(read(&[0xFF, 0x90, 0x00], 24), 0xFF_FFFF);
+    assert_eq!(read(&[0x00], 24), 0x00_FFFF);
+}

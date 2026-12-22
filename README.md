@@ -124,7 +124,7 @@ code-blocks, fewer where precincts cut code-blocks small. Measured with
 - the reference fixtures count 13.7 to 80.5 bytes per sample; at its peak
   each holds no more than it counts, and over the whole decode it allocates
   less than 16 KiB more, beside its uncounted copies of input bytes (the
-  most: 5 043 bytes from 5 867 bytes of input), freed before the peak;
+  most: 4 007 bytes from 5 867 bytes of input), freed before the peak;
 - a 4 194 304 × 1 stream with one transform level peaks at 109 205 479
   bytes against 109 208 691 counted (reversible), and at 142 759 963 bytes
   against 159 540 391 counted (irreversible);

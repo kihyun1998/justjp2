@@ -85,6 +85,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `quantize::calc_stepsizes`; and `mqc::MqcEncoder`'s `bypass_init`,
   `bypass_enc`, `bypass_flush`, `segmark` and `restart_init`. What `decode`
   returns is unchanged.
+- `t1::T1::encode_cblk` gives a pass that does not end a codeword segment
+  the bytes finished by its end as `CblkPass::rate`, where it gave every
+  such pass the length of the whole code-block. Decoding only that many
+  bytes may not give all of the pass. The coded bytes are the same.
 - A JP2 file with a palette, component mapping or channel definition is
   decoded instead of refused with `Jp2Error::UnsupportedFeature`. One whose
   palette, mapping or channel definition breaks Annex I is

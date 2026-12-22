@@ -124,6 +124,20 @@ struct Decoding {
     with: Decode,
 }
 
+fn encode(
+    input: &[i32],
+    w: u32,
+    h: u32,
+    orient: Orient,
+    cblksty: CblkStyle,
+) -> (T1, u32, Vec<u8>, Vec<CblkPass>) {
+    let mut enc = T1::new(w, h);
+    enc.set_data_from_i32(input);
+    let numbps = enc.get_numbps();
+    let (encoded, coded) = enc.encode_cblk(orient, cblksty);
+    (enc, numbps, encoded, coded)
+}
+
 fn encode_then_decode(
     input: &[i32],
     w: u32,
@@ -132,10 +146,7 @@ fn encode_then_decode(
     cblksty: CblkStyle,
     decoding: Decoding,
 ) -> Vec<i32> {
-    let mut enc = T1::new(w, h);
-    enc.set_data_from_i32(input);
-    let numbps = enc.get_numbps();
-    let (encoded, coded) = enc.encode_cblk(orient, cblksty);
+    let (_, numbps, encoded, coded) = encode(input, w, h, orient, cblksty);
     let mut segments = Vec::new();
     let mut start = 0;
     for (i, pass) in coded.iter().enumerate() {
@@ -400,4 +411,34 @@ fn termall_mode() {
         roundtrip_styled(&MIXED_4X4, 4, 4, Orient::LL, CblkStyle::TERMALL),
         MIXED_4X4
     );
+}
+
+#[test]
+fn a_t1_used_before_decodes_as_a_new_one() {
+    let (mut used, numbps, bytes, passes) = encode(&MIXED_4X4, 4, 4, Orient::LL, NO_STYLE);
+    let decode = |t: &mut T1, passes: u32| {
+        t.decode_cblk(&bytes, passes, Orient::LL, 0, numbps, NO_STYLE, &[])
+            .unwrap();
+        t.get_data_as_i32()
+    };
+    let first_pass = decode(&mut T1::new(4, 4), 1);
+    assert_eq!(decode(&mut used, 1), first_pass);
+    assert_eq!(decode(&mut used, passes.len() as u32), MIXED_4X4);
+}
+
+#[test]
+fn a_segment_length_past_the_end_of_the_data_stops_at_it() {
+    let (_, numbps, bytes, passes) = encode(&MIXED_4X4, 4, 4, Orient::LL, NO_STYLE);
+    let mut dec = T1::new(4, 4);
+    dec.decode_cblk(
+        &bytes,
+        passes.len() as u32,
+        Orient::LL,
+        0,
+        numbps,
+        NO_STYLE,
+        &[bytes.len() + 1],
+    )
+    .unwrap();
+    assert_eq!(dec.get_data_as_i32(), MIXED_4X4);
 }

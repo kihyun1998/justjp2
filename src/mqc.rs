@@ -536,44 +536,26 @@ pub struct MqcDecoder {
 impl MqcDecoder {
     /// A decoder over `data`, initialised as INITDEC (ITU-T T.800 C.3.5).
     pub fn new(data: &[u8]) -> Self {
-        let mut buf = Vec::with_capacity(data.len() + 2);
-        buf.extend_from_slice(data);
-        buf.push(0xFF);
-        buf.push(0xFF);
-
-        let mut dec = Self {
-            data: buf,
-            bp: 0,
-            a: 0x8000,
-            c: 0,
-            ct: 0,
-            ctxs: [MqcContext::default(); MQC_NUMCTXS],
-            cur_ctx: 0,
-        };
-
-        if data.is_empty() {
-            dec.c = 0xFF << 16;
-        } else {
-            dec.c = (dec.data[0] as u32) << 16;
-        }
-
-        dec.bytein();
-        dec.c <<= 7;
-        dec.ct = dec.ct.saturating_sub(7);
-        dec.a = 0x8000;
-
-        dec
+        let mut decoder = Self::over(data);
+        decoder.c = u32::from(decoder.byte(0)) << 16;
+        decoder.bytein();
+        decoder.c <<= 7;
+        decoder.ct -= 7;
+        decoder.a = 0x8000;
+        decoder
     }
 
     /// A decoder over `data` in raw mode.
     pub fn new_raw(data: &[u8]) -> Self {
-        let mut buf = Vec::with_capacity(data.len() + 2);
-        buf.extend_from_slice(data);
-        buf.push(0xFF);
-        buf.push(0xFF);
+        let mut decoder = Self::over(data);
+        decoder.c = u32::from(decoder.byte(0));
+        decoder.ct = 8;
+        decoder
+    }
 
+    fn over(data: &[u8]) -> Self {
         Self {
-            data: buf,
+            data: data.to_vec(),
             bp: 0,
             a: 0,
             c: 0,
@@ -638,20 +620,7 @@ impl MqcDecoder {
     /// Reads one raw bit.
     pub fn raw_decode(&mut self) -> u32 {
         if self.ct == 0 {
-            if self.c == 0xFF {
-                if self.data[self.bp] > 0x8F {
-                    self.c = 0xFF;
-                    self.ct = 8;
-                } else {
-                    self.c = self.data[self.bp] as u32;
-                    self.bp += 1;
-                    self.ct = 7;
-                }
-            } else {
-                self.c = self.data[self.bp] as u32;
-                self.bp += 1;
-                self.ct = 8;
-            }
+            (self.c, self.ct) = self.next_byte();
         }
         self.ct -= 1;
         (self.c >> self.ct) & 1
@@ -732,21 +701,23 @@ impl MqcDecoder {
         }
     }
 
-    fn bytein(&mut self) {
-        let next_byte = self.data[self.bp + 1] as u32;
-        if self.data[self.bp] == 0xFF {
-            if next_byte > 0x8F {
-                self.c += 0xFF00;
-                self.ct = 8;
-            } else {
-                self.bp += 1;
-                self.c += next_byte << 9;
-                self.ct = 7;
-            }
-        } else {
-            self.bp += 1;
-            self.c += next_byte << 8;
-            self.ct = 8;
+    fn byte(&self, at: usize) -> u8 {
+        self.data.get(at).copied().unwrap_or(0xFF)
+    }
+
+    fn next_byte(&mut self) -> (u32, u32) {
+        let next = u32::from(self.byte(self.bp + 1));
+        let after_ff = self.byte(self.bp) == 0xFF;
+        if after_ff && next > 0x8F {
+            return (0xFF, 8);
         }
+        self.bp += 1;
+        (next, if after_ff { 7 } else { 8 })
+    }
+
+    fn bytein(&mut self) {
+        let (byte, bits) = self.next_byte();
+        self.c = self.c.wrapping_add(byte << (16 - bits));
+        self.ct = bits;
     }
 }
