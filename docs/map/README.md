@@ -82,6 +82,7 @@ Quiet areas
 
 ## Cross-cutting invariants
 
+- [bounded-work](invariant/bounded-work.md)
 - [coder-contexts-across-segments](invariant/coder-contexts-across-segments.md)
 - [input-bounded-sizes](invariant/input-bounded-sizes.md)
 - [subband-layout](invariant/subband-layout.md)

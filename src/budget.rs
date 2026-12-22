@@ -1,5 +1,7 @@
 //! The bytes one decode may allocate.
 
+use std::fmt;
+
 use crate::error::{Jp2Error, Result};
 
 /// The bytes one decode may still allocate, and the bytes it has counted.
@@ -9,11 +11,29 @@ use crate::error::{Jp2Error, Result};
 /// during the decode is not given back. A charge that would take the count
 /// past the limit fails with [`Jp2Error::LimitExceeded`] and leaves the count
 /// unchanged.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone)]
 pub struct Budget {
     limit: u64,
     used: u64,
+    work: u64,
 }
+
+impl fmt::Debug for Budget {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Budget")
+            .field("limit", &self.limit)
+            .field("used", &self.used)
+            .finish()
+    }
+}
+
+impl PartialEq for Budget {
+    fn eq(&self, other: &Self) -> bool {
+        (self.limit, self.used) == (other.limit, other.used)
+    }
+}
+
+impl Eq for Budget {}
 
 impl Budget {
     /// A budget of `limit` bytes. A limit above `isize::MAX`, the most one
@@ -22,6 +42,7 @@ impl Budget {
         Self {
             limit: limit.min(isize::MAX as u64),
             used: 0,
+            work: 0,
         }
     }
 
@@ -54,6 +75,15 @@ impl Budget {
         }
         self.used = needed;
         Ok(())
+    }
+
+    pub(crate) fn count_work(&mut self, steps: u64) {
+        self.work = self.work.saturating_add(steps);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn work(&self) -> u64 {
+        self.work
     }
 }
 

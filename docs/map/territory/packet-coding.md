@@ -28,6 +28,7 @@ Read from the source and checked against T.800 (11/2015 edition) A.8, B.10 and D
 
 ## Cross-cutting invariants
 - [coder-contexts-across-segments](../invariant/coder-contexts-across-segments.md) — where a codeword segment ends, read here and decoded in [block-coding](block-coding.md).
+- [bounded-work](../invariant/bounded-work.md) — not held yet: every packet visits every code-block of its precinct (Tracked: #21).
 
 ## Blast radius
 - [tile-body-format](tile-body-format.md) — this is how the body is read.

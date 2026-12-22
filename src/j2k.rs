@@ -1,8 +1,8 @@
 //! J2K codestream decoding (ITU-T T.800 Annex A).
 //!
 //! Reads the main header, checks that the codestream uses only what the tile
-//! decoder reads, gathers each tile's tile-parts, decodes every tile with
-//! [`tcd::decode_tile`] and places it in the image.
+//! decoder reads, gathers each tile's tile-parts, decodes every tile as
+//! [`tcd::decode_tile`] does and places it in the image.
 //!
 //! What is read: any number of tiles, each in any number of tile-parts,
 //! with COD, COC, QCD, QCC and RGN in the main header or in a tile's first
@@ -27,7 +27,7 @@ use std::collections::BTreeMap;
 use crate::budget::{grow, Budget};
 use crate::error::{Jp2Error, Result};
 use crate::marker::*;
-use crate::pi::Progression;
+use crate::pi::{Progression, SharedRaises};
 use crate::quantize::{self, StepSize};
 use crate::stream::SliceReader;
 use crate::t1::{CblkStyle, T1};
@@ -122,7 +122,7 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
         ppm.as_deref(),
         budget,
     )?;
-    let mut main_coding: Option<TileCoding> = None;
+    let mut main: Option<(TileCoding, SharedRaises)> = None;
     let mut blocks = T1::new(0, 0);
 
     let mut samples: Vec<Vec<i32>> = origins
@@ -157,18 +157,19 @@ pub fn j2k_decode_with_budget(data: &[u8], reduce: u32, budget: &mut Budget) -> 
         let tile_own;
         let coding = if own {
             tile_own = tile_coding(&header, Some(tile), budget)?;
-            &tile_own
+            (&tile_own, None)
         } else {
-            match &main_coding {
-                Some(coding) => coding,
-                None => main_coding.insert(tile_coding(&header, None, budget)?),
-            }
+            let (coding, raises) = match &mut main {
+                Some(main) => main,
+                None => main.insert((tile_coding(&header, None, budget)?, SharedRaises::default())),
+            };
+            (&*coding, Some(raises))
         };
         let packets = TilePackets {
             body: &tile.body,
             headers: tile.headers.as_deref(),
         };
-        let decoded = tcd::decode_tile(
+        let decoded = tcd::decode_tile_sharing(
             packets,
             rect,
             &components,
@@ -1099,4 +1100,305 @@ fn read_tile_parts(
         )));
     }
     Ok(tiles)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::VecWriter;
+
+    const STEPS_PER_BYTE: u64 = 1;
+    const ORDERS: [u8; 5] = [0, 1, 2, 3, 4];
+
+    #[derive(Clone, Copy)]
+    struct Volume {
+        layer_end: u16,
+        res: (u8, u8),
+        comp: (u16, u16),
+        order: u8,
+    }
+
+    struct Stream {
+        tiles: u16,
+        subsampling: Vec<u8>,
+        layers: u16,
+        num_decomp: u8,
+        volumes: Vec<Volume>,
+    }
+
+    impl Stream {
+        fn bytes(&self) -> Vec<u8> {
+            let num_comps = self.subsampling.len() as u16;
+            let mut out = VecWriter::new();
+            out.write_u16_be(SOC);
+            write_siz(
+                &mut out,
+                &SizMarker {
+                    profile: 0,
+                    width: 2 * u32::from(self.tiles),
+                    height: 1,
+                    x_offset: 1,
+                    y_offset: 0,
+                    tile_width: 2,
+                    tile_height: 1,
+                    tile_x_offset: 0,
+                    tile_y_offset: 0,
+                    num_comps,
+                    comps: self
+                        .subsampling
+                        .iter()
+                        .map(|&dx| SizComp {
+                            precision: 7,
+                            dx,
+                            dy: 1,
+                        })
+                        .collect(),
+                },
+            );
+            write_cod(
+                &mut out,
+                &CodMarker {
+                    coding_style: 0,
+                    prog_order: 0,
+                    num_layers: self.layers,
+                    mct: 0,
+                    style: ComponentStyle {
+                        num_decomp: self.num_decomp,
+                        cblk_width_exp: 4,
+                        cblk_height_exp: 4,
+                        cblk_style: 0,
+                        transform: 1,
+                        precinct_sizes: vec![],
+                    },
+                },
+            );
+            write_qcd(
+                &mut out,
+                &QcdMarker {
+                    quant_style: 2 << 5,
+                    stepsizes: vec![8 << 3; 1 + 3 * usize::from(self.num_decomp)],
+                },
+            );
+            if !self.volumes.is_empty() {
+                self.write_poc(&mut out);
+            }
+            for tile_index in 0..self.tiles {
+                write_sot(
+                    &mut out,
+                    &SotMarker {
+                        tile_index,
+                        tile_part_len: 14,
+                        tile_part_no: 0,
+                        num_tile_parts: 1,
+                    },
+                );
+                out.write_u16_be(SOD);
+            }
+            out.write_u16_be(EOC);
+            out.into_vec()
+        }
+
+        fn write_poc(&self, out: &mut VecWriter) {
+            let wide = self.subsampling.len() > 256;
+            let write_index = |out: &mut VecWriter, index: u16| {
+                if wide {
+                    out.write_u16_be(index);
+                } else {
+                    out.write_u8(index as u8);
+                }
+            };
+            let volume_len = if wide { 9 } else { 7 };
+            out.write_u16_be(POC);
+            out.write_u16_be(2 + volume_len * self.volumes.len() as u16);
+            for volume in &self.volumes {
+                out.write_u8(volume.res.0);
+                write_index(out, volume.comp.0);
+                out.write_u16_be(volume.layer_end);
+                out.write_u8(volume.res.1);
+                write_index(out, volume.comp.1);
+                out.write_u8(volume.order);
+            }
+        }
+    }
+
+    fn assert_work_is_bounded(what: &str, stream: &Stream) {
+        let data = stream.bytes();
+        let mut budget = Budget::new(DEFAULT_LIMIT);
+        j2k_decode_with_budget(&data, 0, &mut budget).unwrap();
+        let bytes = data.len() as u64 + budget.used();
+        let work = budget.work();
+        eprintln!(
+            "{what}: {} input bytes, {} charged, {work} steps, {:.2} a byte",
+            data.len(),
+            budget.used(),
+            work as f64 / bytes as f64
+        );
+        assert!(work > 0, "{what}: no work counted");
+        assert!(
+            work <= STEPS_PER_BYTE * bytes,
+            "{what}: {work} steps for {bytes} bytes"
+        );
+    }
+
+    #[test]
+    fn many_layers_over_components_without_precincts_take_bounded_work() {
+        assert_work_is_bounded(
+            "1 024 empty components, 65 535 layers",
+            &Stream {
+                tiles: 1,
+                subsampling: vec![2; 1024],
+                layers: 65_535,
+                num_decomp: 0,
+                volumes: vec![],
+            },
+        );
+    }
+
+    #[test]
+    fn many_layers_and_volumes_take_bounded_work() {
+        for order in ORDERS {
+            let volumes = (0..200u16)
+                .map(|i| Volume {
+                    layer_end: 650 * (i / 2 + 1),
+                    res: (0, 1),
+                    comp: (0, 16),
+                    order,
+                })
+                .collect();
+            let mut subsampling = vec![2; 16];
+            subsampling[7] = 1;
+            assert_work_is_bounded(
+                &format!("200 volumes over 65 535 layers, order {order}"),
+                &Stream {
+                    tiles: 1,
+                    subsampling,
+                    layers: 65_535,
+                    num_decomp: 0,
+                    volumes,
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn volumes_that_give_no_packet_take_bounded_work() {
+        for order in ORDERS {
+            assert_work_is_bounded(
+                &format!("7 281 volumes over 300 components, order {order}"),
+                &Stream {
+                    tiles: 1,
+                    subsampling: vec![1; 300],
+                    layers: 1,
+                    num_decomp: 32,
+                    volumes: vec![
+                        Volume {
+                            layer_end: 1,
+                            res: (0, 33),
+                            comp: (0, 300),
+                            order,
+                        };
+                        7281
+                    ],
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn one_resolution_left_at_layer_0_takes_bounded_work() {
+        for order in ORDERS {
+            let volume = |res, comp_end| Volume {
+                layer_end: 1,
+                res,
+                comp: (0, comp_end),
+                order,
+            };
+            let mut volumes = [volume((0, 1), 256), volume((1, 2), 255)].repeat(3500);
+            volumes.push(volume((0, 2), 256));
+            assert_work_is_bounded(
+                &format!("one resolution of 256 components left at layer 0, order {order}"),
+                &Stream {
+                    tiles: 2,
+                    subsampling: vec![1; 256],
+                    layers: 1,
+                    num_decomp: 1,
+                    volumes,
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn each_volume_finishing_one_more_component_takes_bounded_work() {
+        for order in ORDERS {
+            assert_work_is_bounded(
+                &format!("1 024 volumes, each one component more, order {order}"),
+                &Stream {
+                    tiles: 1,
+                    subsampling: vec![1; 1024],
+                    layers: 64,
+                    num_decomp: 0,
+                    volumes: (1..=1024)
+                        .map(|comp_end| Volume {
+                            layer_end: 64,
+                            res: (0, 1),
+                            comp: (0, comp_end),
+                            order,
+                        })
+                        .collect(),
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn a_main_header_poc_over_many_tiles_takes_bounded_work() {
+        for order in ORDERS {
+            let volumes = (0..9361)
+                .map(|i| Volume {
+                    layer_end: i + 1,
+                    res: (0, 1),
+                    comp: if i == 0 { (0, 2) } else { (1, 2) },
+                    order,
+                })
+                .collect();
+            assert_work_is_bounded(
+                &format!("9 361 volumes over 2 000 tiles, order {order}"),
+                &Stream {
+                    tiles: 2000,
+                    subsampling: vec![1, 128],
+                    layers: 9361,
+                    num_decomp: 0,
+                    volumes,
+                },
+            );
+        }
+    }
+
+    #[test]
+    fn the_work_counted_does_not_show_in_a_budget() {
+        let stream = Stream {
+            tiles: 1,
+            subsampling: vec![1],
+            layers: 1,
+            num_decomp: 0,
+            volumes: vec![Volume {
+                layer_end: 1,
+                res: (0, 1),
+                comp: (0, 1),
+                order: 0,
+            }],
+        };
+        let mut decoded = Budget::new(1 << 20);
+        j2k_decode_with_budget(&stream.bytes(), 0, &mut decoded).unwrap();
+        assert!(decoded.work() > 0);
+        let used = decoded.used();
+        let mut charged = Budget::new(1 << 20);
+        charged.charge_bytes(used).unwrap();
+        assert_eq!(decoded, charged);
+        assert_eq!(
+            format!("{decoded:?}"),
+            format!("Budget {{ limit: 1048576, used: {used} }}")
+        );
+    }
 }

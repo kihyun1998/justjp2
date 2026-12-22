@@ -27,6 +27,7 @@ Read from the source only.
 
 ## Cross-cutting invariants
 - [input-bounded-sizes](../invariant/input-bounded-sizes.md) — what each size read from the input is checked against, and what bounds each allocation.
+- [bounded-work](../invariant/bounded-work.md) — what bounds the time a decode takes.
 
 ## Blast radius
 - [public-api](public-api.md) — `Jp2Error` is re-exported and `#[non_exhaustive]`: adding a variant no longer breaks a caller's `match`, renaming or removing one does.
@@ -34,6 +35,6 @@ Read from the source only.
 - [htj2k-stub](htj2k-stub.md) — `ht_decode_cblk` returns `Result<_, String>`, outside this enum.
 
 ## Known holes / open
-- Time is not bounded the way memory is. A tile's work grows with components × resolutions even where a component is empty in that tile, and a codestream may name 65 535 tiles and 16 384 components; read from the source, not run. Since #7 the records each tile builds are charged again for every tile, so the limit stops such a stream once their total passes it; a stream of 1 024 components of 33 resolutions in 16 tiles counts 175 MB from 37 KB of input (`the_records_of_every_component_resolution_and_precinct_are_counted`, 2026-12-07), and 144 MB since #16 counts each resolution's precinct counts and the next layers once (2026-12-09). POC multiplies it: each tile walks every volume of its POC over the resolutions and components the volume bounds, twice (counting them in `pi::PacketOrder::new`, then listing them; three times before #16, which counted them twice), whether the volume gives packets or not, and nothing charges the walk; 1 001 volumes over 16 384 components of 33 resolutions took about 13 s in `pi` alone over the three walks (release build, 2026-12-08, not run again with #16), and a POC of 65 535 bytes carries 9 362 (see [packet-order](packet-order.md)).
+- Time is bounded through the limit only where [bounded-work](../invariant/bounded-work.md) holds, and the sites that do not hold it yet are listed there. A tile's work also grows with components × resolutions where a component is empty in that tile, and a codestream may name 65 535 tiles and 16 384 components; since #7 the records each tile builds are charged again for every tile, so the limit stops such a stream once their total passes it: a stream of 1 024 components of 33 resolutions in 16 tiles counts 144 MB from 37 KB of input (`the_records_of_every_component_resolution_and_precinct_are_counted`, 2026-12-22). A POC of 65 535 bytes carries 9 361 volumes, and one is allowed in the main header and in every tile-part header (see [packet-order](packet-order.md)).
 - No fuzzing harness exists; `tests/malformed_input.rs` covers variants of the fixtures, not inputs a fuzzer would find.
 - `tests/phase9_j2k.rs` also cuts the tile data of one fixture at every length and patches its header fields, and each gives an error.

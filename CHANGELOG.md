@@ -116,8 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `PacketOrder::new` takes the tile's progression order volumes
   (`pi::Progression`) in place of one order and counts their packets,
   `PacketOrder::count` gives the count, and `PacketOrder::list` takes the
-  tile's origin and lists the packets, the next layer of each resolution
-  charged once for both.
+  tile's origin and lists the packets.
 - `j2k::J2kHeader` keeps the main header's POC (`poc`), and
   `marker::read_poc`, `marker::PocMarker` and `marker::PocChange` are added.
 - `j2k::J2kHeader` keeps the main header's COC and RGN markers (`coc`,
@@ -172,13 +171,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   header's bytes counted before it.
 - A decode counts less against the limit: each resolution's precinct counts
   are held and counted once rather than twice, and the next layer of each
-  resolution once rather than three times; a channel that uses a component
-  directly takes the component's samples where no later channel uses it,
-  rather than a copy; and the channel definition's swaps no longer keep the
+  resolution is no longer counted three times; a channel that uses a
+  component directly takes the component's samples where no later channel
+  uses it, rather than a copy; and the channel definition's swaps no longer keep the
   order and place of each channel. The reference fixtures count 124 to
   8 784 bytes less, and a stream of 1 024 components, 33 resolutions and
   16 tiles 144 MB where it counted 177 MB; a palette and component mapping
   count one `usize` more for each codestream component.
+- Putting a tile's packets in order takes time in proportion to the input
+  and the bytes counted against the limit, where it took volumes × layers ×
+  resolutions × components, whether a volume gave packets or not, and the
+  main header's POC was gone through again for every tile. A 926-byte stream
+  of 16 empty components, 65 535 layers and 100 volumes took 2.4 s and takes
+  under 1 ms. The packets and their order are the same. What orders them
+  counts against the limit: the reference fixtures count 32 to 1 796 bytes
+  more for it.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two

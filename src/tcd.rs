@@ -18,7 +18,7 @@ use crate::budget::Budget;
 use crate::dwt::{self, InverseScratch};
 use crate::error::{Jp2Error, Result};
 use crate::mct;
-use crate::pi::{PacketIndex, PacketOrder, PiComponent, PiResolution, Progression};
+use crate::pi::{PacketIndex, PacketOrder, PiComponent, PiResolution, Progression, SharedRaises};
 use crate::quantize::{self, StepSize};
 use crate::t1::{to_signed, CblkStyle, Orient, MAX_BITPLANES, T1};
 use crate::t2::{self, PacketSyntax, PrecinctBand};
@@ -401,9 +401,35 @@ pub fn decode_tile(
     budget: &mut Budget,
     blocks: &mut T1,
 ) -> Result<Vec<Vec<i32>>> {
+    decode_tile_sharing(
+        packets,
+        tile,
+        components,
+        (coding, None),
+        reduce,
+        budget,
+        blocks,
+    )
+}
+
+pub(crate) fn decode_tile_sharing(
+    packets: TilePackets,
+    tile: Rect,
+    components: &[TileComponent],
+    (coding, shared): (&TileCoding, Option<&mut SharedRaises>),
+    reduce: u32,
+    budget: &mut Budget,
+    blocks: &mut T1,
+) -> Result<Vec<Vec<i32>>> {
     check_tile_coding(components, coding, reduce)?;
     let pi_comps = pi_components(components, coding, budget)?;
-    let order = PacketOrder::new(&coding.progressions, coding.num_layers, &pi_comps, budget)?;
+    let order = PacketOrder::sharing(
+        shared,
+        &coding.progressions,
+        coding.num_layers,
+        &pi_comps,
+        budget,
+    )?;
     if !coding.from_poc {
         check_packet_count(order.count(), packets)?;
     }

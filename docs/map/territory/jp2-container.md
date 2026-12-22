@@ -49,6 +49,7 @@ Where OpenJPEG 2.5.4 departs from T.800 (read from `jp2.c`, 2026-12-08):
 
 ## Cross-cutting invariants
 - [input-bounded-sizes](../invariant/input-bounded-sizes.md) — `box_content_len` checks each box length against what holds it.
+- [bounded-work](../invariant/bounded-work.md) — not held yet: `define_channels` visits the remaining descriptions at each swap (Tracked: #22).
 
 ## Blast radius
 - [codestream-framing](codestream-framing.md) — IHDR repeats what SIZ says (size, component count, depth); the decoder takes SIZ and does not compare the two. The palette's depth ceiling is the codestream's, `j2k::MAX_PRECISION`.
