@@ -226,6 +226,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   read rather than where it is met, naming the lowest such index; two
   channels a JP2 channel definition gives one type and association are
   found after its other checks, naming the two lowest such channels.
+- The code that followed OpenJPEG's source, listed under 0.2.1, is gone: the
+  encoder-side functions named above are removed, and the rest is written
+  again from T.800. Some choices T.800 leaves open are still the same as
+  OpenJPEG's: coefficients held doubled at the midpoint while a code-block is
+  decoded, the place of a channel that a colour channel displaces, the nearest
+  entry for a palette index outside the palette, and samples rounded half to
+  even. The list may not be complete.
+
+### Removed
+
+- `LICENSE-OPENJPEG`, OpenJPEG's notice, which 0.2.1 carries for that code.
+  The manifest's licence is `MIT OR Apache-2.0`.
 
 ## [0.2.1] - 2026-12-22
 

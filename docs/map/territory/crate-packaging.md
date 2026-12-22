@@ -10,14 +10,15 @@ What is published as the `justjp2` crate and what it says about itself: the mani
 Read from the files named under *Code*.
 - `Cargo.toml`: version 0.2.0 (maintainer, 2026-12-07: breaking, so 0.2.0 and not 0.1.2; tagged `v0.2.0` at a0fc206 and published by the release workflow on 2026-12-07), edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests (maintainer, 2026-12-07: they read fixtures that were never packaged); they run in the repository and in CI.
 - Every module is `pub mod` in `lib.rs`, so each internal function and struct is public API under semantic versioning.
-- The changelog follows Keep a Changelog and links compare URLs for `v0.1.0` and `v0.1.1`; the local repository has no tags (`git tag`, 2026-12-02).
-- Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT`, `LICENSE.md` stating the dual licence, and `LICENSE-OPENJPEG`, OpenJPEG's licence file whole (BSD 2-Clause), for the code that follows its source: #23 lists the modules, and its `jp2` entry was not in 0.2.0. #26 removed the code of its `quantize` and MQ encoder entries. #27 wrote again from T.800 the MQ decoder's initialisation, byte input and raw bits, `t2::read_num_passes`, and in `t1` the coding passes, the loop over them and the reconstruction. #28 wrote the `jp2` entry, the channel reordering, again from T.800 I.5.3.6.
-- 0.2.1 is the code of 0.2.0 with this notice, prepared on the branch `release-0.2.1` from the tag `v0.2.0` with the licence `(MIT OR Apache-2.0) AND BSD-2-Clause` (maintainer, 2026-12-22; #24).
+- The changelog follows Keep a Changelog. `v0.2.0` is the only tag (`git ls-remote --tags origin`, 2026-12-22): 0.1.0 and 0.1.1 were never tagged, so the changelog's links for them, a release page and a compare URL, answer 404, and the link for 0.2.1 does until its tag is pushed (read 2026-12-22).
+- Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT` and `LICENSE.md`, stating the dual licence. OpenJPEG's notice is not among them (maintainer, 2026-12-22, #29): the code #23 found to follow OpenJPEG's source was removed (#26) or written again from T.800 (#27, #28), and #29's comparison with OpenJPEG `d33cbecc` found none of it left as a translation. That is not proof of independent writing, and not a legal opinion.
+- Some choices T.800 leaves open are the same as OpenJPEG's, kept and named in the README (maintainer, 2026-12-22, #29); the list may not be complete. `t1` holds a coefficient doubled, at the midpoint, while it decodes ([block-coding](block-coding.md)); `jp2` gives a channel that a colour channel displaces the place that channel left, and a palette index outside the palette the nearest entry ([jp2-container](jp2-container.md)); `tcd` rounds samples half to even ([tile-pipeline](tile-pipeline.md)). Changing any of the last three changes what `decode` returns; `t1` could hold its coefficients otherwise while it decodes without a change to the public API, as long as `decode_cblk_doubled` still returns them doubled.
+- 0.2.1 is the code of 0.2.0 with OpenJPEG's notice, `LICENSE-OPENJPEG`, prepared on the branch `release-0.2.1` from the tag `v0.2.0` with the licence `(MIT OR Apache-2.0) AND BSD-2-Clause` (maintainer, 2026-12-22; #24). `LICENSE-OPENJPEG` on that branch also names the copyright holders that only the headers of OpenJPEG's source files name (maintainer, 2026-12-22, #29).
 - 0.1.0 is on crates.io: justpdf's lock files resolve it from the registry (read at justpdf `f3fb0b7`, 2026-12-02). kihyun1998/justpdf#230 (2026-10-06) names 0.1.1 as the latest.
 - 0.1.0 and 0.1.1 decode no standard file. Both were yanked on 2026-12-07, after 0.2.0 was published and justpdf moved to it (kihyun1998/justpdf 2114e11), as the maintainer had decided; yanking first would have left a new `justjp2 = "0.1"` requirement with nothing to resolve to. crates.io lists both as yanked (read 2026-12-07).
 
 ## Code
-- `Cargo.toml`, `Cargo.lock`, `README.md`, `CHANGELOG.md`, `LICENSE`, `LICENSE-MIT`, `LICENSE-OPENJPEG`, `LICENSE.md`
+- `Cargo.toml`, `Cargo.lock`, `README.md`, `CHANGELOG.md`, `LICENSE`, `LICENSE-MIT`, `LICENSE.md`
 - `src/lib.rs` — the `pub mod` list
 
 ## Reference behaviour
@@ -33,7 +34,6 @@ Read from the files named under *Code*.
 - [reference-comparison](reference-comparison.md) — the fixture comparisons run only from the repository; the package carries neither them nor the fixtures.
 
 ## Known holes / open
-- The manifest, the README and `LICENSE.md` do not name OpenJPEG's licence, though code that follows its source is here. The README is settled after the rewrite. Tracked: #29.
 - justpdf ships a wasm binding that depends on this crate (kihyun1998/justpdf#230, 2026-10-06); `rayon` was dropped (maintainer, 2026-12-07), and nothing this crate depends on now starts threads.
 - Making every module private would be a breaking change by the letter; who besides justpdf depends on the internals is unknown.
 - `roadmap.md` marked all twelve phases done and was deleted after `c407601` (`git show c407601:roadmap.md`). It was a plan written before the code and updated by hand; several notes here record where it and the code differ.

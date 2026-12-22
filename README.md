@@ -185,7 +185,21 @@ justjp2::encode(image: &Image, params: &EncodeParams) -> Result<Vec<u8>>
 
 ## Architecture
 
-Built from the ground up following ITU-T T.800 (JPEG 2000 Part 1):
+Written following ITU-T T.800 (JPEG 2000 Part 1). Versions up to 0.2.1
+hold code that followed the source of
+[OpenJPEG](https://github.com/uclouvain/openjpeg); that code has since been
+removed or written again from T.800. Some choices that T.800 leaves open are
+the same as OpenJPEG's. These are the known ones; the list may not be
+complete:
+
+- `t1` holds each coefficient doubled while it decodes a code-block, at the
+  midpoint of the values it may still take.
+- When a colour channel moves to its place, `jp2` gives the channel that was
+  there the place it left.
+- `jp2` gives a palette index outside the palette the nearest entry.
+- `tcd` rounds a sample halfway between two integers to the even one.
+
+The modules:
 
 | Module | Description |
 |--------|-------------|
