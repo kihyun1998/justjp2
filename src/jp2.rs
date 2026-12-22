@@ -118,6 +118,7 @@ fn read_file<'a>(data: &'a [u8], budget: &mut Budget) -> Result<Jp2File<'a>> {
 }
 
 fn read_jp2h(content: &[u8], file: &mut Jp2File, budget: &mut Budget) -> Result<()> {
+    let checked = (file.palette.is_some(), file.mapping.is_some());
     let mut reader = SliceReader::new(content);
     while reader.remaining() >= 8 {
         let header = read_box_header(&mut reader)?;
@@ -134,8 +135,12 @@ fn read_jp2h(content: &[u8], file: &mut Jp2File, budget: &mut Budget) -> Result<
             _ => {}
         }
     }
+    if (file.palette.is_some(), file.mapping.is_some()) == checked {
+        return Ok(());
+    }
     match (&file.palette, &file.mapping) {
         (Some(palette), Some(mapping)) => {
+            budget.count_work(mapping.len() as u64);
             let columns = palette.columns.len();
             if let Some(m) = mapping
                 .iter()
@@ -365,4 +370,40 @@ fn box_content_len(header: &BoxHeader, available: usize) -> Result<usize> {
                 header.length, header.header_size
             ))
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::stream::VecWriter;
+
+    fn write_box(out: &mut VecWriter, box_type: u32, body: &[u8]) {
+        write_box_header(out, box_type, body.len() as u64);
+        out.write_bytes(body);
+    }
+
+    #[test]
+    fn many_header_boxes_after_a_mapping_take_bounded_work() {
+        let mut header = VecWriter::new();
+        write_box(&mut header, JP2_PCLR, &[0, 1, 1, 7, 5]);
+        write_box(&mut header, JP2_CMAP, &[0, 0, 1, 0].repeat(4096));
+        let mut out = VecWriter::new();
+        write_box(&mut out, JP2_JP, &JP2_SIGNATURE.to_be_bytes());
+        write_box(&mut out, JP2_FTYP, b"jp2 \0\0\0\0jp2 ");
+        write_box(&mut out, JP2_JP2H, &header.into_vec());
+        for _ in 0..2048 {
+            write_box(&mut out, JP2_JP2H, &[]);
+        }
+        write_box(&mut out, JP2_JP2C, &[]);
+        let data = out.into_vec();
+
+        let mut budget = Budget::new(DEFAULT_LIMIT);
+        let file = read_file(&data, &mut budget).unwrap();
+
+        assert_eq!(file.mapping.unwrap().len(), 4096);
+        let bytes = data.len() as u64 + budget.used();
+        let work = budget.work();
+        assert!(work > 0, "no work counted");
+        assert!(work <= bytes, "{work} steps for {bytes} bytes");
+    }
 }

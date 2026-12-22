@@ -202,6 +202,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   2.1 MB stream of 16 384 components with 7 281 changes in each of 32
   tile-parts took 3.5 to 3.8 s and takes 15 ms. What is decoded and what is
   refused are the same.
+- A JP2 file's component mapping is checked against its palette once, where
+  it was checked again for each JP2 header box. A 1 MB file of a mapping of
+  125 000 channels and 62 500 empty header boxes took 2.9 s and takes 7 ms.
+  What is refused and the errors are the same.
 - A second QCC, COC or RGN for one component, or a second PPM or PPT of
   one index, in one header is `Jp2Error::InvalidData` once that header is
   read rather than where it is met, naming the lowest such index; two
