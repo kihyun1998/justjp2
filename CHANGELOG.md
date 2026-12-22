@@ -246,7 +246,9 @@ The code is that of 0.2.0.
 ### Added
 
 - `LICENSE-OPENJPEG`, the licence file of
-  [OpenJPEG](https://github.com/uclouvain/openjpeg) (BSD 2-Clause), whole.
+  [OpenJPEG](https://github.com/uclouvain/openjpeg) (BSD 2-Clause), whole,
+  and after it the copyright notices that only the headers of its source files
+  carry.
   Parts of this crate follow OpenJPEG's source, and 0.2.0 did not carry its
   notice:
   - `mqc`: reading raw bits in the decoder; raw coding, the segmentation symbol
