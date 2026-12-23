@@ -35,6 +35,8 @@ On the old versions of this crate: `assembled`, 10 minutes from an empty corpus 
 | #21 | #20 fixed (`d61ac90`) | 6 340 ms | 1 ms | 10 |
 | #22 | #21 fixed too (`1a9d3d5`) | 5 727 ms, 2 470 ms in the run | 11 ms | 1 |
 
+One run does not always find each cause. Repeated once the same day with the committed harness, the last two versions at once with 3 processes each, timed as the fastest of three: the run on `d61ac90` found #21's cause again (4 181 ms, 5 ms with it fixed) and #22's in inputs of 1 267 to 2 684 ms on `1a9d3d5`, at most 8 ms on `master`; the run on `1a9d3d5` itself found nothing over 1 second, its slowest being 275 ms.
+
 On `master` (14fd526) both targets ran 10 minutes with no failure and no timeout; the slowest input kept took 129 ms.
 
 Each kind of failure was watched on a copy of `master` with a defect put in: without the box length check `bytes` found a panic, with `t2::read_bodies` visiting every code-block of an empty packet `assembled` found work past the bound in 16 s, at 62 steps a byte, and with the limit never refusing `assembled` ran out of memory.
