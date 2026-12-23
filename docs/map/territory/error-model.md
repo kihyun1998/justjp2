@@ -31,11 +31,12 @@ Read from the source only.
 - [bounded-work](../invariant/bounded-work.md) — what bounds the time a decode takes.
 
 ## Blast radius
+- [fuzzing](fuzzing.md) — a panic fails its targets; an error returned, of any kind, does not.
 - [public-api](public-api.md) — `Jp2Error` is re-exported and `#[non_exhaustive]`: adding a variant no longer breaks a caller's `match`, renaming or removing one does.
 - [allocation-limit](allocation-limit.md) — what `LimitExceeded` is raised on.
 - [htj2k-stub](htj2k-stub.md) — `ht_decode_cblk` returns `Result<_, String>`, outside this enum.
 
 ## Known holes / open
 - Time is bounded through the limit only where [bounded-work](../invariant/bounded-work.md) holds; it lists the sites known not to hold it, none since #28, and says which stages count no work. A tile's work also grows with components × resolutions where a component is empty in that tile, and a codestream may name 65 535 tiles and 16 384 components; since #7 the records each tile builds are charged again for every tile, so the limit stops such a stream once their total passes it: a stream of 1 024 components of 33 resolutions in 16 tiles counts 144 MB from 37 KB of input (`the_records_of_every_component_resolution_and_precinct_are_counted`, 2026-12-22). A POC of 65 535 bytes carries 9 361 volumes, and one is allowed in the main header and in every tile-part header (see [packet-order](packet-order.md)).
-- No fuzzing harness exists; `tests/malformed_input.rs` covers variants of the fixtures, not inputs a fuzzer would find.
+- `tests/malformed_input.rs` covers variants of the fixtures. Other inputs are searched for every day by the two targets of [fuzzing](fuzzing.md), which says what they do not reach.
 - `tests/phase9_j2k.rs` also cuts the tile data of one fixture at every length and patches its header fields, and each gives an error.

@@ -54,6 +54,7 @@ How the irreversible bound was chosen. The bound of 1 was a judgement of the wor
 - [block-coding](block-coding.md), [mq-coder](mq-coder.md), [wavelet-transform](wavelet-transform.md), [quantization](quantization.md) — the decoding tests are the first that can catch a deviation in these that this crate's encoder shares.
 - [tiling](tiling.md) — `multi_tile.j2k` has partial right and bottom tiles.
 - [crate-packaging](crate-packaging.md) — the package carries neither the tests nor the fixtures they read.
+- [fuzzing](fuzzing.md) — the `.j2k` and `.jp2` fixtures are where the `bytes` target starts, each read up to 20 000 bytes.
 - [ci](ci.md) — the fixtures and their references are committed, so no test needs OpenJPEG.
 
 ## Known holes / open

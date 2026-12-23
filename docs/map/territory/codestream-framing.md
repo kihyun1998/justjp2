@@ -31,7 +31,7 @@ Read from the source and run, 2026-12-02.
 - Tile-parts (`read_tile_parts`): tile-parts follow one another while an SOT comes right after a body; anything else ends the walk. `Isot` beyond the grid, a `TPsot` other than the number of tile-parts of that tile seen so far (A.4.2: in order from 0), and a `TPsot` at or above a non-zero `TNsot` are `InvalidData`. Interleaved tiles are read (B.11). Between SOT and SOD (Figures A.4 and A.5): PLT and COM are skipped; in a tile's first tile-part, one COD, one QCD, and a COC, a QCC and an RGN per component are read and override the main header's for that tile (A.6.1 to A.6.5), a second of any for one component being `InvalidData`; a POC and PPT segments are read in any tile-part, as above; COD, QCD, COC, QCC or RGN in a later tile-part is `InvalidData`; anything else is `InvalidData`. The body runs from after SOD to `SOT + Psot`, or to EOC when `Psot` is 0 (A.4.2), which ends the walk; a `Psot` that ends before SOD or past the data is `InvalidData`. A tile's bodies are joined in order; a tile with none is `InvalidData`.
 - Tile and tile-component rectangles follow B-7 to B-12 (see [tiling](tiling.md)).
 - The main header's coding markers are turned into a `TileCoding` only when a tile uses them, the first time one does: a tile with its own COD, COC, QCD, QCC, RGN or POC builds its own. So a main QCD or QCC is checked against the transform only where a tile uses it: a main QCC that does not fit the main COD decodes when every tile's QCD overrides it (A.6.5's precedence; `tests/phase9_j2k.rs — a_tile_part_qcd_overrides_a_main_qcc`), and likewise a main COC whose levels do not fit the QCD (`a_tile_part_cod_overrides_a_main_coc`). Every COD and every COC is checked where it is read, used or not.
-- There is no codestream writer. `write_siz`, `write_cod`, `write_qcd` and `write_sot` remain, used by tests.
+- The crate has no codestream writer. `write_siz`, `write_cod`, `write_qcd` and `write_sot` remain, used by tests and by the `assembled` target of [fuzzing](fuzzing.md).
 
 ## Code
 - `src/marker.rs — read_marker`, `SizMarker`, `SizComp`, `read_siz`, `write_siz`, `CodMarker`, `read_cod`, `write_cod`, `QcdMarker`, `read_qcd`, `write_qcd`, `SotMarker`, `read_sot`, `write_sot`, the marker constants
@@ -56,6 +56,7 @@ Read from the source and run, 2026-12-02.
 - [quantization](quantization.md) — QCD's exponents and guard bits decide the bit-plane count, and its exponents and mantissas the steps of the irreversible path.
 - [jp2-container](jp2-container.md) — IHDR restates SIZ and is not checked against it.
 - [htj2k-stub](htj2k-stub.md) — an HT codestream is refused here: its code-block style bit, and CAP as a code outside Table A.2.
+- [fuzzing](fuzzing.md) — `fuzz/src/assembled.rs` calls the `write_*` functions and `j2k_decode_with_budget`, and no push or pull request builds it.
 - [error-model](error-model.md) — the line between `UnsupportedFeature` (valid, not read yet) and `InvalidData` (not valid) is drawn here.
 
 ## Known holes / open

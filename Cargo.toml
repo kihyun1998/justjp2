@@ -13,5 +13,8 @@ keywords = ["jpeg2000", "jp2", "j2k", "image", "codec"]
 categories = ["multimedia::images", "encoding"]
 exclude = ["vendor/", "tests/"]
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
 [dependencies]
 bitflags = "2"

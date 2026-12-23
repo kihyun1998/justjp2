@@ -13,7 +13,7 @@ What is published as the `justjp2` crate and what it says about itself: the mani
 
 ## Design model
 Read from the files named under *Code*.
-- `Cargo.toml`: version 0.2.0 (tagged `v0.2.0` at a0fc206 and published by the release workflow on 2026-12-07), edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, so the published crate carries no tests; they run in the repository and in CI.
+- `Cargo.toml`: version 0.2.0 (tagged `v0.2.0` at a0fc206 and published by the release workflow on 2026-12-07), edition 2021, `rust-version` 1.80, licence `MIT OR Apache-2.0`, dependency `bitflags` 2, no features, no build script. `vendor/` and `tests/` are excluded from the package, and `fuzz/` is left out by cargo, as a package of its own (`cargo package --list`, 2026-12-23), so the published crate carries no tests; they run in the repository and in CI.
 - Every module is `pub mod` in `lib.rs`, so each internal function and struct is public API under semantic versioning.
 - The changelog follows Keep a Changelog. 0.2.0 and 0.2.1 are tagged, `v0.2.0` and `v0.2.1` (2026-12-22); 0.1.0 and 0.1.1 never were, so the changelog links nothing for them.
 - Licence texts: `LICENSE` (Apache-2.0), `LICENSE-MIT` and `LICENSE.md`, stating the dual licence. OpenJPEG's notice is not among them: the code #23 found to follow OpenJPEG's source was removed (#26) or written again from T.800 (#27, #28), and #29's comparison with OpenJPEG `d33cbecc` found none of it left as a translation. That is not proof of independent writing, and not a legal opinion.

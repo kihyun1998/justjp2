@@ -1,0 +1,32 @@
+[package]
+name = "justjp2-fuzz"
+version = "0.0.0"
+edition = "2021"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+dlmalloc = { version = "=0.2.14", features = ["global"] }
+justjp2 = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }
+
+[[bin]]
+name = "assembled"
+path = "fuzz_targets/assembled.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "bytes"
+path = "fuzz_targets/bytes.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

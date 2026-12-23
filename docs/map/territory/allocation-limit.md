@@ -41,6 +41,7 @@ Read from the source and run, 2026-12-07.
 - [bounded-work](../invariant/bounded-work.md) — the bytes counted here bound the time as well; `Budget` counts the work beside them, without a limit.
 
 ## Blast radius
+- [fuzzing](fuzzing.md) — makes a `Budget` of 4 MB and hands it to `j2k_decode_with_budget` and `jp2_decode_with_budget`; no push or pull request builds it.
 - [error-model](error-model.md) — `LimitExceeded` is one of its variants.
 - [public-api](public-api.md) — the limit-taking functions and `DEFAULT_LIMIT`.
 - [wavelet-transform](wavelet-transform.md), [block-coding](block-coding.md) — their working buffers are charged by their callers' budget.

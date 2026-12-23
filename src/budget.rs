@@ -81,8 +81,8 @@ impl Budget {
         self.work = self.work.saturating_add(steps);
     }
 
-    #[cfg(test)]
-    pub(crate) fn work(&self) -> u64 {
+    #[cfg(any(test, fuzzing))]
+    pub fn work(&self) -> u64 {
         self.work
     }
 }
