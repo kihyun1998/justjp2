@@ -42,7 +42,7 @@ All of the maintainer's, 2026-12-23, #30 but where another is named:
 - The corpus is carried from day to day in the Actions cache, at most 500 files of it, picked at random. The fuzzer reads the whole corpus before it searches, and that counts toward the 10 minutes: 1 529 files of `assembled` took about 2 minutes, and 500 took 10 to 40 s (WSL, 2026-12-23).
 
 ## Code
-- `fuzz/src/lib.rs — decode`, `assert_work_is_bounded`; `fuzz/src/assembled.rs — codestream`; `fuzz/src/features.rs — codestream`
+- `fuzz/src/lib.rs — decode`, `assert_work_is_bounded`; `fuzz/src/assembled.rs — codestream`; `fuzz/src/features.rs — codestream`; `fuzz/src/packets.rs — Packets`, `Contribution`, the packets `features` writes
 - `fuzz/src/choices.rs — Choices`; `fuzz/src/codestream.rs — Codestream`, `Split`, what the two assembling targets share
 - `fuzz/fuzz_targets/bytes.rs`, `fuzz/fuzz_targets/assembled.rs`, `fuzz/fuzz_targets/features.rs`, `fuzz/examples/time.rs`, `fuzz/run.sh`
 - `.github/workflows/fuzz.yml`

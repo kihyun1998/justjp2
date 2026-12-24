@@ -18,7 +18,7 @@ Read from the source and checked against T.800 (11/2015 edition) B.10.1, 2026-12
 - Tests: `tests/phase1_bio.rs`
 
 ## Reference behaviour
-**None.** No fixture has a packet header ending in `0xFF`; `tests/phase1_bio.rs — inalign_after_ff_consumes_the_stuffed_byte` covers the rule.
+**None.** No fixture has a packet header ending in `0xFF`; `tests/phase1_bio.rs — inalign_after_ff_consumes_the_stuffed_byte` covers the rule for the reader, and `flush_after_ff_writes_the_stuffed_byte_its_reader_takes` for the writer.
 
 ## Cross-cutting invariants
 **None.**
@@ -26,7 +26,7 @@ Read from the source and checked against T.800 (11/2015 edition) B.10.1, 2026-12
 ## Blast radius
 - [packet-coding](packet-coding.md) — it finds the end of a header with `numbytes` after `inalign`.
 - [tag-tree](tag-tree.md) — everything it reads goes through here.
-- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` assembles packets with `BioWriter`.
+- [fuzzing](fuzzing.md) — `fuzz/src/packets.rs` assembles packets with `BioWriter`.
 
 ## Known holes / open
 **None.**

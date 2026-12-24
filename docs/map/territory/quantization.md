@@ -35,7 +35,7 @@ Decoder side checked against T.800 (11/2015 edition) E.1 and the fixtures, 2026-
 - [codestream-framing](codestream-framing.md) — QCD and QCC are read there and turned, per component, into one `StepSize` per sub-band, derived ones through `derive_step_sizes`.
 - [block-coding](block-coding.md) — a block's bit-plane count is Mb − P, Mb = G + εb − 1 (E-2); the irreversible path dequantizes the doubled value it returns.
 - [wavelet-transform](wavelet-transform.md) — Δb includes the sub-band gain because the inverse 9/7 scales by K and 1/K as F-7 does; a transform normalised another way needs another Rb.
-- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` assembles packets with `StepSize` and `derive_step_sizes`.
+- [fuzzing](fuzzing.md) — `fuzz/src/packets.rs` assembles packets with `StepSize` and `derive_step_sizes`, and `fuzz/src/features.rs` writes QCD and QCC with `StepSize`.
 
 ## Known holes / open
 - `quantize_band`'s step is not E-3's; nothing calls it, and a conforming encoder would need E-3 and E-9.

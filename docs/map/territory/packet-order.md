@@ -41,7 +41,7 @@ Read from the source and checked against T.800 (11/2015 edition) B.12.1 and Equa
 - [codestream-framing](codestream-framing.md) — COD's progression byte or a POC's changes give the volumes, and which applies to a tile is decided there.
 - [tile-pipeline](tile-pipeline.md) — precinct counts, exponents and resolution corners come from its partition.
 - [tiling](tiling.md) — the tile's corner on the reference grid starts the position-led walk.
-- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` assembles packets with `PacketOrder`.
+- [fuzzing](fuzzing.md) — `fuzz/src/packets.rs` assembles packets with `PacketOrder`.
 
 ## Known holes / open
 - The work per byte has a constant that depends on the volumes' shape. The most measured for one main-header POC is 4.55 steps a byte: 9 361 volumes over components 1 to 6 of 8, each of 33 resolutions, with components 0 and 7 left at layer 0, so that every volume passes between unfinished resolutions, 314 steps a volume; over 255 components it is 754 steps a volume and 0.80 a byte (a probe test, not kept, 2026-12-22). A volume read from a POC takes at least 41 bytes, 7 of input and 34 charged, so POCs in many tile-parts could reach about 18 steps a byte at 255 components; derived, not run. A tile with a coding of its own but no POC, such as one with an RGN, passes over the main header's volumes again, and each volume then takes 24.5 charged bytes a tile and no new input: at most 2.62 steps a byte over 40 such tiles in the shapes tried, not a bound (probe tests, not kept, 2026-12-22).

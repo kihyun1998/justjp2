@@ -53,7 +53,7 @@ Read from the source and checked against T.800 (11/2015 edition) and the fixture
 - [packet-coding](packet-coding.md) — packets carry passes per layer; the block's bytes are the concatenation of its contributions.
 - [quantization](quantization.md) — Mb comes from QCD's exponents and guard bits; the irreversible path dequantizes the doubled value.
 - [wavelet-transform](wavelet-transform.md) — magnitudes must fit 31 bits; `set_data_from_i32` negates the input, which overflows for `i32::MIN`.
-- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` assembles packets with `CblkStyle::terminates_after`.
+- [fuzzing](fuzzing.md) — `fuzz/src/packets.rs` assembles packets with `CblkStyle::terminates_after`.
 
 ## Known holes / open
 - The encoder has no BYPASS and writes no segmentation symbols, so a block it codes with either flag decodes wrongly; nothing calls the encoder (see [public-api](public-api.md)). The round trip that passed because both sides ignored BYPASS was removed with #5.

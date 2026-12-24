@@ -26,7 +26,7 @@ pub struct Codestream {
 #[derive(Default)]
 pub struct TilePart {
     pub segments: Vec<u8>,
-    pub ppm_headers: Vec<u8>,
+    pub packet_headers: Vec<u8>,
     pub data: Vec<u8>,
 }
 
@@ -50,7 +50,7 @@ impl Codestream {
             let ppm_entry = self
                 .ppm
                 .as_ref()
-                .map_or(0, |_| NPPM_LEN + part.ppm_headers.len());
+                .map_or(0, |_| NPPM_LEN + part.packet_headers.len());
             part.len() + ppm_entry
         };
         let (first_len, later_len) = (len_of(&self.first_part), len_of(&self.later_part));
@@ -89,7 +89,7 @@ impl Codestream {
             let mut entries = Vec::new();
             for _ in 0..tiles {
                 for part in 0..parts {
-                    let headers = &part_of_tile(part).ppm_headers;
+                    let headers = &part_of_tile(part).packet_headers;
                     entries.push(series.len());
                     series.extend((headers.len() as u32).to_be_bytes());
                     series.extend(headers);

@@ -74,6 +74,19 @@ fn flush_pads_to_byte() {
 }
 
 #[test]
+fn flush_after_ff_writes_the_stuffed_byte_its_reader_takes() {
+    let mut w = BioWriter::new();
+    w.write(0xFF, 8);
+    w.flush().unwrap();
+    assert_eq!(w.as_slice(), &[0xFF, 0x00]);
+
+    let mut r = BioReader::new(w.as_slice());
+    assert_eq!(r.read(8).unwrap(), 0xFF);
+    r.inalign().unwrap();
+    assert_eq!(r.numbytes(), 2);
+}
+
+#[test]
 fn inalign_skips_padding() {
     let data = [0xA0, 0x42]; // 10100000 01000010
     let mut r = BioReader::new(&data);
@@ -116,7 +129,7 @@ fn numbytes_tracking() {
     assert_eq!(w.numbytes(), 0);
     w.write(0xFF, 8);
     w.flush().unwrap();
-    assert_eq!(w.numbytes(), 1);
+    assert_eq!(w.numbytes(), 2);
 }
 
 #[test]

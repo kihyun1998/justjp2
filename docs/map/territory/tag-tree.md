@@ -28,7 +28,7 @@ Read from the source and checked against T.800 (11/2015 edition) B.10.2, 2026-12
 ## Blast radius
 - [packet-coding](packet-coding.md) — its caller; the tree's state persists across the packets of a precinct, and the reader keeps which nodes are known in step with it.
 - [bit-io](bit-io.md) — bit order and stuffing of what it reads.
-- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` assembles packets with `TgtTree::encode`.
+- [fuzzing](fuzzing.md) — `fuzz/src/packets.rs` assembles packets with `TgtTree::encode`.
 
 ## Known holes / open
 - `encode` was checked only by round trips through `decode`, not against a reference bit sequence.

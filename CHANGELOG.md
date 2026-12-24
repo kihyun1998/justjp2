@@ -237,6 +237,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   entry for a palette index outside the palette, and samples rounded half to
   even. The list may not be complete.
 
+### Fixed
+
+- `bio::BioWriter::flush` writes the byte that must follow a last `0xFF`
+  (T.800 B.10.1), one byte more than before in that case. Without it
+  `bio::BioReader::inalign` failed at the end of those bytes. `decode` does
+  not use the writer.
+
 ### Removed
 
 - `LICENSE-OPENJPEG`, OpenJPEG's notice, which 0.2.1 carries for that code.

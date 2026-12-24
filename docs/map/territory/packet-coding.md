@@ -39,7 +39,7 @@ Read from the source and checked against T.800 (11/2015 edition) A.8, B.10 and D
 - [block-coding](block-coding.md) — the passes counted here are the passes the block coder decodes; P becomes its bit-plane count.
 - [bit-io](bit-io.md) — header bit order and stuffing.
 - [codestream-framing](codestream-framing.md) — COD's SOP and EPH bits and each component's code-block style, from its COC or COD, set this syntax.
-- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` writes packet headers and bodies of its own, in the layout described here.
+- [fuzzing](fuzzing.md) — `fuzz/src/packets.rs` writes packet headers and bodies of its own, in the layout described here.
 
 ## Known holes / open
 - No packet writer exists.

@@ -40,8 +40,11 @@ impl BioWriter {
     }
 
     /// Pads to a byte boundary with 0 bits and writes the pending byte.
+    ///
+    /// After a last `0xFF` it also writes the byte that carries the bit stuffed
+    /// after it, since a packet header never ends in `0xFF` (T.800 B.10.1).
     pub fn flush(&mut self) -> Result<()> {
-        if self.bits < 8 {
+        while self.bits < 8 {
             self.byteout();
         }
         Ok(())
