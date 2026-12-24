@@ -3,7 +3,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use justjp2_fuzz::{assembled, decode};
+use justjp2_fuzz::{assembled, decode, features};
 
 const SLOW: Duration = Duration::from_secs(1);
 const GIVE_UP: Duration = Duration::from_secs(20);
@@ -28,8 +28,9 @@ fn main() -> ExitCode {
     let read: fn(Vec<u8>) -> Vec<u8> = match target.as_deref() {
         Some("assembled") => |input| assembled::codestream(&input),
         Some("bytes") => |input| input,
+        Some("features") => |input| features::codestream(&input),
         _ => {
-            eprintln!("usage: time <assembled|bytes> <input>...");
+            eprintln!("usage: time <assembled|bytes|features> <input>...");
             return ExitCode::from(2);
         }
     };

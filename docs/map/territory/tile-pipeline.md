@@ -39,6 +39,7 @@ Read from the source and run, 2026-12-02.
 - [quantization](quantization.md) — Mb comes from QCD; the irreversible path dequantizes between the block coder and the wavelet, with Rb taken from the component's precision.
 - [reduced-resolution-decoding](reduced-resolution-decoding.md) — a reduced decode would stop the inverse transform early and crop.
 - [tiling](tiling.md) — the tile-component rectangle carries the tile's position, so its parity reaches the transform.
+- [fuzzing](fuzzing.md) — `fuzz/src/features.rs` assembles packets with `resolution_rect`, `band_rect` and `precinct_count`.
 
 ## Known holes / open
 - Every code-block of every resolution is decoded, also where a caller wants only part of the image (see [region-decoding](region-decoding.md)).

@@ -2,7 +2,7 @@
 set -euo pipefail
 
 if [ $# -ne 3 ]; then
-  echo "usage: fuzz/run.sh <assembled|bytes> <seconds> <processes>" >&2
+  echo "usage: fuzz/run.sh <assembled|bytes|features> <seconds> <processes>" >&2
   exit 2
 fi
 target=$1 seconds=$2 processes=$3
@@ -11,6 +11,7 @@ cd "$(dirname "$0")/.."
 case $target in
   assembled) max_len=160 ;;
   bytes) max_len=20000 ;;
+  features) max_len=200 ;;
   *)
     echo "no target $target" >&2
     exit 2

@@ -1,4 +1,7 @@
 pub mod assembled;
+mod choices;
+mod codestream;
+pub mod features;
 
 use justjp2::budget::Budget;
 use justjp2::{j2k, jp2};
