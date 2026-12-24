@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-24
+
 ### Added
 
 - `decode` reads COC (T.800 A.6.2), in the main header and in a tile's first
@@ -473,6 +475,7 @@ The code is that of 0.2.0.
 - **SIMD-friendly batch operations**: RCT/ICT and DWT predict/update
 - **Compatibility**: Verified header parsing of openjpeg-generated files
 
-[Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/kihyun1998/justjp2/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...v0.3.0
 [0.2.1]: https://github.com/kihyun1998/justjp2/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/kihyun1998/justjp2/tree/v0.2.0
